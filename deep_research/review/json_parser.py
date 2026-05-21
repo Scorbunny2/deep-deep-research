@@ -1,40 +1,13 @@
 from __future__ import annotations
 
-import json
-import re
 from typing import Any
+
+from ..json_repair import JSONRepairError, parse_json_object as _parse_json_object
 
 
 def parse_json_object(raw: str) -> dict[str, Any]:
     """Parse model JSON with three fallback layers."""
-    text = raw.strip()
-    try:
-        value = json.loads(text)
-        if isinstance(value, dict):
-            return value
-    except json.JSONDecodeError:
-        pass
-
-    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL)
-    if fenced:
-        try:
-            value = json.loads(fenced.group(1))
-            if isinstance(value, dict):
-                return value
-        except json.JSONDecodeError:
-            pass
-
-    start = text.find("{")
-    end = text.rfind("}")
-    if start != -1 and end != -1 and end > start:
-        try:
-            value = json.loads(text[start : end + 1])
-            if isinstance(value, dict):
-                return value
-        except json.JSONDecodeError:
-            pass
-
-    return {
+    default = {
         "score": 0.5,
         "passed": False,
         "issues": [
@@ -47,3 +20,7 @@ def parse_json_object(raw: str) -> dict[str, Any]:
             }
         ],
     }
+    try:
+        return _parse_json_object(raw, default=default)
+    except JSONRepairError:
+        return default

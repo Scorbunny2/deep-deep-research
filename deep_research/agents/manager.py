@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 
 from ..config import get_settings
 from ..llm import LLM
 from ..memory import MemoryRetriever, MemoryWriter
 from ..models import (
+    EvidenceChunk,
     FailedQuery,
     PlannedQuery,
     ProgressCallback,
@@ -15,6 +17,7 @@ from ..models import (
     ResearchState,
 )
 from ..review import RedBlueReviewer
+from ..review.models import RedReview
 from ..search import FirecrawlSearch
 from ..text import unique
 from .critic_reviewer import CriticReviewer
@@ -25,6 +28,20 @@ from .report_writer import ReportWriter
 from .web_searcher import WebSearcher
 
 logger = logging.getLogger(__name__)
+
+SEARCH_RETRIES = 2
+QUALITY_RECOVERY_BREADTH = 1
+QUALITY_RECOVERY_DEPTH = 1
+
+
+@dataclass(slots=True)
+class QueryRunResult:
+    planned_query: PlannedQuery
+    evidence: list[EvidenceChunk]
+    visited_urls: list[str]
+    follow_up_questions: list[str]
+    new_breadth: int
+    new_depth: int
 
 
 class ResearchManager:
@@ -95,7 +112,19 @@ class ResearchManager:
         review = await self.critic_reviewer.review(state, output, mode=mode)
         if not review.passed:
             logger.warning("Final output review issues: %s", review.issues)
-        output, red_review = await self.red_blue_reviewer.review_and_revise(state, output, mode=mode)
+        output, red_review = await self.red_blue_reviewer.review_and_revise(
+            state,
+            output,
+            mode=mode,
+        )
+        if self._should_recover_quality(red_review):
+            await self._recover_quality(state, red_review)
+            output = await self.report_writer.write(state, mode=mode)
+            output, red_review = await self.red_blue_reviewer.review_and_revise(
+                state,
+                output,
+                mode=mode,
+            )
         state.review_score = red_review.score
         state.review_issues = [
             f"[{issue.severity}] {issue.type}: {issue.problem}" for issue in red_review.issues
@@ -109,6 +138,38 @@ class ResearchManager:
         state.final_output = output
         self.memory_writer.summarize_run(state, final_output_path=final_output_path)
         return output
+
+    def _should_recover_quality(self, review: RedReview) -> bool:
+        if review.passed or review.score >= self.red_blue_reviewer.threshold:
+            return False
+        return any(issue.severity in {"high", "medium"} for issue in review.issues)
+
+    async def _recover_quality(self, state: ResearchState, review: RedReview) -> None:
+        followups = [
+            issue.suggested_fix or issue.problem
+            for issue in review.issues
+            if issue.severity in {"high", "medium"}
+            and issue.type in {"coverage", "citation", "factuality", "logic consistency", "quality"}
+        ]
+        if not followups:
+            return
+        previous_goal = state.current_goal
+        state.current_goal = (
+            f"Original user query:\n{state.user_query}\n\n"
+            "Quality recovery research targets from Red-Blue review:\n"
+            + "\n".join(f"- {item}" for item in followups[:4])
+        )
+        try:
+            await self._research_state(
+                state,
+                breadth=QUALITY_RECOVERY_BREADTH,
+                depth=QUALITY_RECOVERY_DEPTH,
+                on_progress=None,
+            )
+            state.learnings = unique(state.learnings)
+            state.visited_urls = unique(state.visited_urls)
+        finally:
+            state.current_goal = previous_goal
 
     async def _research_state(
         self,
@@ -138,71 +199,114 @@ class ResearchManager:
 
         settings = get_settings()
         semaphore = asyncio.Semaphore(settings.firecrawl_concurrency)
+        query_results = await asyncio.gather(
+            *(
+                self._run_planned_query(
+                    planned_query,
+                    breadth=breadth,
+                    depth=depth,
+                    semaphore=semaphore,
+                )
+                for planned_query in planned_queries
+            )
+        )
+        for result in query_results:
+            if isinstance(result, FailedQuery):
+                state.failed_queries.append(result)
+                state.errors.append(f"{result.query}: {result.error}")
+                continue
 
-        async def run_query(planned_query: PlannedQuery) -> None:
-            async with semaphore:
-                try:
-                    search_result = await self.web_searcher.search(
-                        planned_query.query,
-                        limit=5,
-                        timeout_ms=15_000,
-                    )
-                    new_urls = [item.url for item in search_result.data if item.url]
-                    new_breadth = max(1, (breadth + 1) // 2)
-                    new_depth = depth - 1
-                    extraction = await self.evidence_extractor.extract(
-                        planned_query.query,
-                        search_result,
-                        num_follow_up_questions=new_breadth,
-                    )
+            state.evidence.extend(result.evidence)
+            state.learnings.extend(chunk.claim for chunk in result.evidence)
+            state.visited_urls.extend(result.visited_urls)
+            state.completed_queries.append(result.planned_query.query)
+            progress.completed_queries += 1
+            progress.current_query = result.planned_query.query
 
-                    state.evidence.extend(extraction.evidence)
-                    state.learnings.extend(chunk.claim for chunk in extraction.evidence)
-                    state.visited_urls.extend(new_urls)
-                    state.completed_queries.append(planned_query.query)
-                    progress.completed_queries += 1
-                    progress.current_query = planned_query.query
+            gaps = await self.gap_analyzer.analyze(
+                state,
+                follow_up_questions=result.follow_up_questions,
+                depth_remaining=result.new_depth,
+            )
+            state.gaps.extend(gaps)
 
-                    gaps = await self.gap_analyzer.analyze(
-                        state,
-                        follow_up_questions=extraction.follow_up_questions,
-                        depth_remaining=new_depth,
-                    )
-                    state.gaps.extend(gaps)
+            if result.new_depth > 0 and gaps:
+                progress.current_depth = result.new_depth
+                progress.current_breadth = result.new_breadth
+                await self._maybe_report(on_progress, progress)
+                child_state = self._make_child_state(
+                    state,
+                    research_goal=result.planned_query.research_goal,
+                    follow_up_queries=[gap.follow_up_query for gap in gaps],
+                )
+                await self._research_state(
+                    child_state,
+                    breadth=result.new_breadth,
+                    depth=result.new_depth,
+                    on_progress=on_progress,
+                )
 
-                    if new_depth > 0 and gaps:
-                        progress.current_depth = new_depth
-                        progress.current_breadth = new_breadth
-                        await self._maybe_report(on_progress, progress)
-                        child_state = self._make_child_state(
-                            state,
-                            research_goal=planned_query.research_goal,
-                            follow_up_queries=[gap.follow_up_query for gap in gaps],
-                        )
-                        await self._research_state(
-                            child_state,
-                            breadth=new_breadth,
-                            depth=new_depth,
-                            on_progress=on_progress,
-                        )
-
-                    progress.current_depth = min(progress.current_depth, new_depth)
-                    await self._maybe_report(on_progress, progress)
-                except Exception as exc:
-                    message = f"{planned_query.query}: {exc}"
-                    state.errors.append(message)
-                    state.failed_queries.append(
-                        FailedQuery(
-                            query=planned_query.query,
-                            error=type(exc).__name__ or str(exc),
-                            retry_count=0,
-                        )
-                    )
-                    logger.exception("Error running query: %s", planned_query.query)
-
-        await asyncio.gather(*(run_query(planned_query) for planned_query in planned_queries))
+            progress.current_depth = min(progress.current_depth, result.new_depth)
+            await self._maybe_report(on_progress, progress)
         self.memory_writer.save_state(state, status="running")
         self.memory_writer.save_failures(state)
+
+    async def _run_planned_query(
+        self,
+        planned_query: PlannedQuery,
+        *,
+        breadth: int,
+        depth: int,
+        semaphore: asyncio.Semaphore,
+    ) -> QueryRunResult | FailedQuery:
+        async with semaphore:
+            try:
+                search_result = await self._search_with_retries(planned_query)
+                new_breadth = max(1, (breadth + 1) // 2)
+                extraction = await self.evidence_extractor.extract(
+                    planned_query.query,
+                    search_result,
+                    num_follow_up_questions=new_breadth,
+                )
+                return QueryRunResult(
+                    planned_query=planned_query,
+                    evidence=extraction.evidence,
+                    visited_urls=[item.url for item in search_result.data if item.url],
+                    follow_up_questions=extraction.follow_up_questions,
+                    new_breadth=new_breadth,
+                    new_depth=depth - 1,
+                )
+            except Exception as exc:
+                logger.exception("Error running query: %s", planned_query.query)
+                return FailedQuery(
+                    query=planned_query.query,
+                    error=type(exc).__name__ or str(exc),
+                    retry_count=SEARCH_RETRIES,
+                )
+
+    async def _search_with_retries(self, planned_query: PlannedQuery):
+        last_exc: Exception | None = None
+        for attempt in range(SEARCH_RETRIES + 1):
+            try:
+                return await self.web_searcher.search(
+                    planned_query.query,
+                    limit=5,
+                    timeout_ms=15_000,
+                )
+            except Exception as exc:
+                last_exc = exc
+                if attempt >= SEARCH_RETRIES:
+                    break
+                await asyncio.sleep(0.5 * (attempt + 1))
+                logger.warning(
+                    "Retrying query after %s: query=%s attempt=%s/%s",
+                    type(exc).__name__,
+                    planned_query.query,
+                    attempt + 1,
+                    SEARCH_RETRIES,
+                )
+        assert last_exc is not None
+        raise last_exc
 
     @staticmethod
     def _make_child_state(

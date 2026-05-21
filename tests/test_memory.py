@@ -20,6 +20,14 @@ class FakeLLM:
             return ProcessedSearch.model_validate(
                 {
                     "learnings": ["SQLite can persist research state."],
+                    "evidence": [
+                        {
+                            "claim": "SQLite can persist research state.",
+                            "sourceIndex": 1,
+                            "quote": "SQLite can persist research state.",
+                            "confidence": "high",
+                        }
+                    ],
                     "followUpQuestions": ["How should memory be retrieved?"],
                 }
             )
@@ -83,6 +91,7 @@ def test_manager_persists_run_and_evidence(tmp_path, monkeypatch):
     assert memory_count == 1
     assert source_type == "web"
     assert title == "Memory"
+    assert manager.last_state.evidence[0].quote == "SQLite can persist research state."
     assert (store.runs_dir / f"{manager.last_state.run_id}.json").exists()
     assert store.get_run(manager.last_state.run_id) is not None
     assert store.recent_runs(limit=1)[0]["id"] == manager.last_state.run_id
@@ -107,6 +116,21 @@ def test_memory_fts_search_and_dedupe(tmp_path):
     assert evidence_count == 1
     assert any("SQLite can persist research state" in item for item in context)
     assert any(":vector:" in item or ":fts]" in item for item in context)
+
+
+def test_low_review_score_writes_diagnostic_not_episode_memory(tmp_path):
+    store = MemoryStore(tmp_path / ".memory")
+    writer = MemoryWriter(store)
+    state = manager_state_for_memory()
+    state.review_score = 0.4
+    state.review_issues = ["[high] factuality: unsupported claim"]
+
+    writer.summarize_run(state, final_output_path="answer.md")
+
+    with sqlite3.connect(store.db_path) as connection:
+        memory_type = connection.execute("SELECT type FROM memories").fetchone()[0]
+
+    assert memory_type == "diagnostic"
 
 
 def test_memory_rebuild_embeddings_and_compression(tmp_path):
@@ -149,6 +173,8 @@ def manager_state_for_memory():
                 source_title="Memory",
                 source_type="web",
                 source_quality=0.65,
+                quote="SQLite can persist research state.",
+                source_index=1,
             )
         ],
         visited_urls=["https://example.com/memory"],

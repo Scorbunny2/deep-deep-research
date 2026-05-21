@@ -10,6 +10,8 @@ from .store import MemoryStore
 
 
 class MemoryWriter:
+    factual_memory_threshold = 0.85
+
     def __init__(self, store: MemoryStore | None = None) -> None:
         self.store = store or MemoryStore()
 
@@ -69,17 +71,25 @@ class MemoryWriter:
         run_id = self.save_state(state, status="completed", final_output_path=final_output_path)
         self.save_evidence(state)
         summary = self._build_summary(state, run_id, final_output_path)
+        memory_type = "episode" if self._passes_factual_memory_gate(state) else "diagnostic"
         self.store.insert_memory(
-            memory_id=stable_id("episode", run_id),
-            memory_type="episode",
+            memory_id=stable_id(memory_type, run_id),
+            memory_type=memory_type,
             content=summary,
             source=f"run:{run_id}",
-            content_hash=stable_id("episode", summary),
+            content_hash=stable_id(memory_type, summary),
             created_at=now_utc(),
         )
         self.save_failures(state)
         self._update_index(state, run_id, summary)
         return run_id
+
+    def _passes_factual_memory_gate(self, state: ResearchState) -> bool:
+        if state.review_score is None:
+            return True
+        return state.review_score >= self.factual_memory_threshold and not _has_high_severity_issue(
+            state.review_issues
+        )
 
     def save_failures(self, state: ResearchState) -> None:
         run_id = state.run_id or self.save_state(state, status="running")
@@ -114,8 +124,10 @@ class MemoryWriter:
             path.write_text(
                 f"# Evidence\n\n"
                 f"Claim: {evidence.claim}\n\n"
+                f"Quote: {evidence.quote or 'unknown'}\n\n"
                 f"Title: {evidence.source_title or 'unknown'}\n\n"
                 f"Source: {evidence.source_url or 'unknown'}\n\n"
+                f"Source index: {evidence.source_index or 'unknown'}\n\n"
                 f"Confidence: {evidence.confidence}\n",
                 encoding="utf-8",
             )
@@ -168,3 +180,6 @@ class MemoryWriter:
         if marker not in current:
             index_path.write_text(current.rstrip() + addition, encoding="utf-8")
 
+
+def _has_high_severity_issue(issues: list[str]) -> bool:
+    return any(issue.casefold().startswith("[high]") for issue in issues)

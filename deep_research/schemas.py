@@ -22,6 +22,16 @@ class ProcessedSearch(BaseModel):
 
     learnings: list[str]
     follow_up_questions: list[str] = Field(alias="followUpQuestions")
+    evidence: list["ProcessedEvidence"] = Field(default_factory=list)
+
+
+class ProcessedEvidence(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    claim: str
+    source_index: int = Field(alias="sourceIndex", ge=1)
+    quote: str = ""
+    confidence: str = "medium"
 
 
 class FeedbackQuestions(BaseModel):

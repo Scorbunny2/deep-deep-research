@@ -14,4 +14,10 @@ class ReportWriter:
     async def write(self, state: ResearchState, *, mode: str = "report") -> str:
         if mode == "answer":
             return await write_final_answer(state.user_query, state.learnings, llm=self.llm)
-        return await write_final_report(state.user_query, state.learnings, state.visited_urls, llm=self.llm)
+        return await write_final_report(
+            state.user_query,
+            state.learnings,
+            state.visited_urls,
+            evidence=state.evidence,
+            llm=self.llm,
+        )

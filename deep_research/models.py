@@ -36,6 +36,8 @@ class EvidenceChunk:
     claim: str
     source_url: str | None = None
     source_title: str | None = None
+    quote: str = ""
+    source_index: int | None = None
     confidence: str = "medium"
     source_type: str | None = None
     source_quality: float = 0.5
