@@ -56,9 +56,18 @@ class LLM:
                 _log_retry(schema, attempt, exc, reason="LLM JSON call failed")
             await asyncio.sleep(0.5 * (attempt + 1))
 
-        raise RuntimeError(
-            f"Model returned JSON that did not match {schema.__name__}: {last_content}"
-        ) from last_error
+        logger.error("Model returned invalid %s JSON after retries: %s", schema.__name__, last_content)
+        raise RuntimeError(f"Model returned invalid {schema.__name__} JSON after retries.") from last_error
+
+    async def generate_text(self, prompt: str) -> str:
+        response = await self.client.chat.completions.create(
+            model=self.settings.model,
+            messages=[
+                {"role": "system", "content": system_prompt()},
+                {"role": "user", "content": prompt},
+            ],
+        )
+        return response.choices[0].message.content or ""
 
 
 def _json_messages(prompt: str, schema_json: str) -> list[dict[str, str]]:
@@ -68,8 +77,11 @@ def _json_messages(prompt: str, schema_json: str) -> list[dict[str, str]]:
             "role": "user",
             "content": (
                 f"{prompt}\n\n"
-                "Return only valid JSON matching this JSON Schema. Do not include markdown, "
-                "comments, or explanatory text:\n"
+                "Return only valid JSON matching this JSON Schema. Use the exact property names "
+                "from the schema. Do not invent alternate property names. Do not include markdown, "
+                "comments, or explanatory text. If the schema requires an array, return an array "
+                "even for one item. If evidence is weak or the user query is ambiguous, still "
+                "return valid JSON and state the uncertainty inside the schema fields:\n"
                 f"{schema_json}"
             ),
         },
@@ -87,7 +99,9 @@ def _repair_messages(
             "role": "user",
             "content": (
                 f"The previous response did not validate as {schema.__name__}: {error}\n"
-                "Return corrected JSON only, matching the schema exactly."
+                "Return corrected JSON only, matching the schema exactly. Use exact keys from the "
+                "schema, for example researchGoal for query goals, reportMarkdown for reports, "
+                "and exactAnswer for short answers. Do not rename keys."
             ),
         },
     ]

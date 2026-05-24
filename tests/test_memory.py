@@ -4,56 +4,18 @@ import sqlite3
 from deep_research.agents.manager import ResearchManager
 from deep_research.memory import MemoryRetriever, MemoryStore, MemoryWriter
 from deep_research.memory.compressor import MemoryCompressor
+from deep_research.memory.fts import build_fts_query
 from deep_research.memory.source_quality import classify_source
-from deep_research.review.models import RedReview
-from deep_research.schemas import FinalAnswer, ProcessedSearch, SerpQueries
-from deep_research.search import SearchItem, SearchResult
+from tests.fakes import BasicResearchLLM, PassingRedBlueReviewer, StaticSearch
 
 
-class FakeLLM:
-    async def generate_json(self, prompt, schema):
-        if schema is SerpQueries:
-            return SerpQueries.model_validate(
-                {"queries": [{"query": "memory systems", "researchGoal": "Find memory facts"}]}
-            )
-        if schema is ProcessedSearch:
-            return ProcessedSearch.model_validate(
-                {
-                    "learnings": ["SQLite can persist research state."],
-                    "evidence": [
-                        {
-                            "claim": "SQLite can persist research state.",
-                            "sourceIndex": 1,
-                            "quote": "SQLite can persist research state.",
-                            "confidence": "high",
-                        }
-                    ],
-                    "followUpQuestions": ["How should memory be retrieved?"],
-                }
-            )
-        if schema is FinalAnswer:
-            return FinalAnswer.model_validate({"exactAnswer": "SQLite can persist research state."})
-        raise AssertionError(f"Unexpected schema: {schema}")
-
-
-class FakeSearch:
-    async def search(self, query, limit=5, timeout_ms=15_000):
-        return SearchResult(
-            data=[
-                SearchItem(
-                    url="https://example.com/memory",
-                    markdown="SQLite can persist research state.",
-                    title="Memory",
-                )
-            ]
-        )
-
-
-class FakeRedBlueReviewer:
-    threshold = 0.85
-
-    async def review_and_revise(self, state, output, *, mode="report"):
-        return output, RedReview.model_validate({"score": 0.9, "passed": True, "issues": []})
+def fake_memory_llm() -> BasicResearchLLM:
+    return BasicResearchLLM(
+        query="memory systems",
+        goal="Find memory facts",
+        claim="SQLite can persist research state.",
+        followups=["How should memory be retrieved?"],
+    )
 
 
 def test_memory_store_initializes_files(tmp_path):
@@ -68,10 +30,14 @@ def test_manager_persists_run_and_evidence(tmp_path, monkeypatch):
     monkeypatch.setenv("FIRECRAWL_CONCURRENCY", "1")
     store = MemoryStore(tmp_path / ".memory")
     manager = ResearchManager(
-        llm=FakeLLM(),
-        search=FakeSearch(),
+        llm=fake_memory_llm(),
+        search=StaticSearch(
+            url="https://example.com/memory",
+            markdown="SQLite can persist research state.",
+            title="Memory",
+        ),
         memory_writer=MemoryWriter(store),
-        red_blue_reviewer=FakeRedBlueReviewer(),
+        red_blue_reviewer=PassingRedBlueReviewer(),
     )
 
     result = asyncio.run(manager.research("Research memory", breadth=1, depth=1))
@@ -116,6 +82,80 @@ def test_memory_fts_search_and_dedupe(tmp_path):
     assert evidence_count == 1
     assert any("SQLite can persist research state" in item for item in context)
     assert any(":vector:" in item or ":fts]" in item for item in context)
+
+
+def test_memory_search_handles_year_ranges_and_punctuation(tmp_path):
+    store = MemoryStore(tmp_path / ".memory")
+    writer = MemoryWriter(store)
+    state = manager_state_for_memory()
+    state.learnings.append("2025-2026 AI Agent frameworks changed quickly.")
+    state.evidence[0] = state.evidence[0].__class__(
+        claim="2025-2026 AI Agent frameworks changed quickly.",
+        source_url="https://example.com/agent-2026",
+        source_title="Agent 2026",
+        source_type="web",
+        source_quality=0.65,
+        quote="2025-2026 AI Agent frameworks changed quickly.",
+        source_index=1,
+    )
+    writer.summarize_run(state, final_output_path="answer.md")
+
+    context = MemoryRetriever(store).retrieve_context(
+        "请系统研究 2025-2026 年 AI Agent 框架的发展趋势",
+        limit=5,
+    )
+
+    assert '"2025" OR "2026"' in build_fts_query("2025-2026")
+    assert context
+
+
+def test_memory_store_isolates_user_scoped_retrieval(tmp_path):
+    root = tmp_path / ".memory"
+    writer_a = MemoryWriter(MemoryStore(root, user_id=1))
+    writer_b = MemoryWriter(MemoryStore(root, user_id=2))
+
+    state_a = manager_state_for_memory()
+    state_a.user_query = "Research alpha memory"
+    state_a.current_goal = "Research alpha memory"
+    state_a.learnings = ["Alpha user private memory."]
+    state_a.evidence[0] = state_a.evidence[0].__class__(
+        claim="Alpha user private memory.",
+        source_url="https://example.com/alpha",
+        source_title="Alpha",
+        source_type="web",
+        source_quality=0.65,
+        quote="Alpha user private memory.",
+        source_index=1,
+    )
+
+    state_b = manager_state_for_memory()
+    state_b.user_query = "Research beta memory"
+    state_b.current_goal = "Research beta memory"
+    state_b.learnings = ["Beta user private memory."]
+    state_b.evidence[0] = state_b.evidence[0].__class__(
+        claim="Beta user private memory.",
+        source_url="https://example.com/beta",
+        source_title="Beta",
+        source_type="web",
+        source_quality=0.65,
+        quote="Beta user private memory.",
+        source_index=1,
+    )
+
+    writer_a.summarize_run(state_a, final_output_path="alpha.md")
+    writer_b.summarize_run(state_b, final_output_path="beta.md")
+
+    context_a = "\n".join(
+        MemoryRetriever(MemoryStore(root, user_id=1)).retrieve_context("private memory", limit=8)
+    )
+    context_b = "\n".join(
+        MemoryRetriever(MemoryStore(root, user_id=2)).retrieve_context("private memory", limit=8)
+    )
+
+    assert "Alpha user private memory" in context_a
+    assert "Beta user private memory" not in context_a
+    assert "Beta user private memory" in context_b
+    assert "Alpha user private memory" not in context_b
 
 
 def test_low_review_score_writes_diagnostic_not_episode_memory(tmp_path):

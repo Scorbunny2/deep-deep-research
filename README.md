@@ -44,7 +44,7 @@ Fill in `.env`:
 
 ```bash
 DEEPSEEK_API_KEY=...
-FIRECRAWL_API_KEY=...
+SEARCH_PROVIDER=duckduckgo
 ```
 
 Optional settings:
@@ -52,10 +52,17 @@ Optional settings:
 ```bash
 DEEPSEEK_MODEL=deepseek-v4-flash
 DEEPSEEK_BASE_URL=https://api.deepseek.com
+SEARCH_PROVIDER=duckduckgo          # duckduckgo or firecrawl
+SEARCH_CONCURRENCY=2
+SEARCH_RESULTS_PER_QUERY=8
+DUCKDUCKGO_BASE_URL=https://html.duckduckgo.com/html/
 FIRECRAWL_BASE_URL=https://api.firecrawl.dev
 FIRECRAWL_API_VERSION=v2
-FIRECRAWL_CONCURRENCY=2
+FIRECRAWL_API_KEY=...               # only required when SEARCH_PROVIDER=firecrawl
 CONTEXT_SIZE=128000
+MAX_RESEARCH_BREADTH=8
+MAX_RESEARCH_DEPTH=4
+DEFAULT_RESEARCH_MODE=report
 ```
 
 ## Run
@@ -81,6 +88,19 @@ For a concise answer:
 ```bash
 deep-research "Which model won the latest Deep Research Bench?" --mode answer
 ```
+
+## Frontend
+
+Run the FastAPI web app:
+
+```bash
+deep-research-web --host 0.0.0.0 --port 8000
+```
+
+Then open `http://127.0.0.1:8000/`. The ChatGPT-style frontend creates
+research jobs with `POST /api/research/jobs` and reconnects to
+`GET /api/research/jobs/{job_id}/stream`, while the backend runs the same
+Manager + Specialist research pipeline used by the CLI.
 
 ## Notes
 

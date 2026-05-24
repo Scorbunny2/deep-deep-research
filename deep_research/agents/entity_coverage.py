@@ -101,16 +101,14 @@ def ensure_entity_coverage(
         if not all(entity.casefold() in first.query.casefold() for entity in missing):
             supplemented[0] = PlannedQuery(
                 query=combined_query,
-                research_goal=(
-                    "Cover every explicitly requested entity before narrowing into subtopics."
-                ),
+                research_goal=_coverage_goal(query),
                 priority=first.priority,
             )
     else:
         supplemented.append(
             PlannedQuery(
                 query=combined_query,
-                research_goal="Cover every explicitly requested entity.",
+                research_goal=_coverage_goal(query),
                 priority=0,
             )
         )
@@ -120,7 +118,7 @@ def ensure_entity_coverage(
             supplemented.append(
                 PlannedQuery(
                     query=f"{entity} {query}",
-                    research_goal=f"Recover missing coverage for {entity}.",
+                    research_goal=_missing_entity_goal(entity, query),
                     priority=len(supplemented),
                 )
             )
@@ -135,6 +133,18 @@ def _combined_query(query: str, entities: list[str]) -> str:
     if _contains_cjk(compact_goal):
         return f"{entity_text} 对比 {compact_goal}"
     return f"{entity_text} comparison {compact_goal}"
+
+
+def _coverage_goal(query: str) -> str:
+    if _contains_cjk(query):
+        return "检索所有明确提到的对象，建立完整比较清单。"
+    return "Search all named targets and build a complete comparison list."
+
+
+def _missing_entity_goal(entity: str, query: str) -> str:
+    if _contains_cjk(query):
+        return f"补充检索 {entity}，避免遗漏关键对象。"
+    return f"Search {entity} to fill missing coverage."
 
 
 def _clean_entity(candidate: str) -> str:

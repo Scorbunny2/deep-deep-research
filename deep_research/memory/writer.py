@@ -12,8 +12,8 @@ from .store import MemoryStore
 class MemoryWriter:
     factual_memory_threshold = 0.85
 
-    def __init__(self, store: MemoryStore | None = None) -> None:
-        self.store = store or MemoryStore()
+    def __init__(self, store: MemoryStore | None = None, *, user_id: int | None = None) -> None:
+        self.store = store or MemoryStore(user_id=user_id)
 
     def save_state(
         self,
@@ -109,8 +109,9 @@ class MemoryWriter:
                 f"Retry count: {failed_query.retry_count}"
             )
             content_hash = stable_id("failure", content)
+            memory_id = stable_id("failure-memory", self.store.user_id or "global", content)
             self.store.insert_memory(
-                memory_id=content_hash,
+                memory_id=memory_id,
                 memory_type="failure",
                 content=content,
                 source=f"run:{run_id}",

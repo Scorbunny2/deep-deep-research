@@ -10,9 +10,11 @@ class ResearchProgress:
     total_depth: int
     current_breadth: int
     total_breadth: int
+    is_root: bool = True
     total_queries: int = 0
     completed_queries: int = 0
     current_query: str | None = None
+    plan_steps: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

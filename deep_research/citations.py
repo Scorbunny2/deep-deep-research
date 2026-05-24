@@ -27,9 +27,6 @@ def build_source_refs(
             claims_by_url.setdefault(item.source_url, item.claim)
             if item.quote:
                 quotes_by_url.setdefault(item.source_url, item.quote)
-    for url in visited_urls:
-        if url and url not in urls:
-            urls.append(url)
     return [
         SourceRef(
             source_id=f"S{index}",

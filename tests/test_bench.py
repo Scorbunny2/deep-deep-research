@@ -133,7 +133,7 @@ def test_score_case_counts_inline_source_ids_as_effective_citation():
     assert score.unsupported_claim_penalty == 0.0
 
 
-def test_score_case_uses_writer_source_id_order():
+def test_score_case_uses_evidence_source_id_order():
     case = load_cases(limit=1)[0]
     state = ResearchState(
         user_query=case.query,
@@ -149,7 +149,7 @@ def test_score_case_uses_writer_source_id_order():
 
     score = score_case(case, state, output)
 
-    assert score.citation_coverage == 0.5
+    assert score.citation_coverage == 1.0
 
 
 def test_score_case_penalizes_high_severity_red_blue_issues():

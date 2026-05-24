@@ -5,34 +5,7 @@ from deep_research.memory import MemoryStore, MemoryWriter
 from deep_research.review.models import RedReview
 from deep_research.schemas import FinalReport, ProcessedSearch, SerpQueries
 from deep_research.search import SearchItem, SearchResult
-
-
-class FakeLLM:
-    async def generate_json(self, prompt, schema):
-        if schema is SerpQueries:
-            return SerpQueries.model_validate(
-                {"queries": [{"query": "agent orchestration", "researchGoal": "Find patterns"}]}
-            )
-        if schema is ProcessedSearch:
-            return ProcessedSearch.model_validate(
-                {
-                    "learnings": ["Manager agents coordinate specialist agents."],
-                    "evidence": [
-                        {
-                            "claim": "Manager agents coordinate specialist agents.",
-                            "sourceIndex": 1,
-                            "quote": "Manager agents coordinate specialist agents.",
-                            "confidence": "high",
-                        }
-                    ],
-                    "followUpQuestions": ["How should specialists share state?"],
-                }
-            )
-        if schema is FinalReport:
-            return FinalReport.model_validate(
-                {"reportMarkdown": "Initial evidence [S1]. Missing framework is now covered [S2]."}
-            )
-        raise AssertionError(f"Unexpected schema: {schema}")
+from tests.fakes import BasicResearchLLM, PassingRedBlueReviewer, StaticSearch
 
 
 class RecoveryLLM:
@@ -73,18 +46,6 @@ class RecoveryLLM:
         raise AssertionError(f"Unexpected schema: {schema}")
 
 
-class FakeSearch:
-    async def search(self, query, limit=5, timeout_ms=15_000):
-        return SearchResult(
-            data=[
-                SearchItem(
-                    url="https://example.com/agents",
-                    markdown="Manager agents coordinate specialist agents.",
-                )
-            ]
-        )
-
-
 class RecordingSearch:
     def __init__(self):
         self.queries = []
@@ -123,11 +84,14 @@ class FlakySearch:
         )
 
 
-class FakeRedBlueReviewer:
-    threshold = 0.85
+class EmptySearch:
+    async def search(self, query, limit=5, timeout_ms=15_000):
+        return SearchResult(data=[])
 
-    async def review_and_revise(self, state, output, *, mode="report"):
-        return output, RedReview.model_validate({"score": 0.9, "passed": True, "issues": []})
+
+class EmptyDocumentSearch:
+    async def search(self, query, limit=5, timeout_ms=15_000):
+        return SearchResult(data=[SearchItem(url="https://example.com/empty", markdown="")])
 
 
 class RecoveringRedBlueReviewer:
@@ -162,10 +126,10 @@ def test_manager_orchestrates_specialists(tmp_path, monkeypatch):
     monkeypatch.setenv("FIRECRAWL_CONCURRENCY", "1")
     store = MemoryStore(tmp_path / ".memory")
     manager = ResearchManager(
-        llm=FakeLLM(),
-        search=FakeSearch(),
+        llm=fake_manager_llm(),
+        search=fake_manager_search(),
         memory_writer=MemoryWriter(store),
-        red_blue_reviewer=FakeRedBlueReviewer(),
+        red_blue_reviewer=PassingRedBlueReviewer(),
     )
 
     result = asyncio.run(
@@ -185,15 +149,42 @@ def test_manager_orchestrates_specialists(tmp_path, monkeypatch):
     assert manager.last_state.evidence[0].quote == "Manager agents coordinate specialist agents."
 
 
+def test_manager_progress_exposes_model_planned_steps(tmp_path, monkeypatch):
+    monkeypatch.setenv("FIRECRAWL_CONCURRENCY", "1")
+    store = MemoryStore(tmp_path / ".memory")
+    progress_events = []
+    manager = ResearchManager(
+        llm=fake_manager_llm(),
+        search=fake_manager_search(),
+        memory_writer=MemoryWriter(store),
+        red_blue_reviewer=PassingRedBlueReviewer(),
+    )
+
+    async def on_progress(progress):
+        progress_events.append(progress)
+
+    asyncio.run(
+        manager.research(
+            "Research agent orchestration",
+            breadth=1,
+            depth=1,
+            on_progress=on_progress,
+        )
+    )
+
+    assert progress_events
+    assert progress_events[0].plan_steps == ["Find patterns"]
+
+
 def test_manager_retries_transient_search_failures(tmp_path, monkeypatch):
     monkeypatch.setenv("FIRECRAWL_CONCURRENCY", "1")
     store = MemoryStore(tmp_path / ".memory")
     search = FlakySearch()
     manager = ResearchManager(
-        llm=FakeLLM(),
+        llm=fake_manager_llm(),
         search=search,
         memory_writer=MemoryWriter(store),
-        red_blue_reviewer=FakeRedBlueReviewer(),
+        red_blue_reviewer=PassingRedBlueReviewer(),
     )
 
     result = asyncio.run(manager.research("Research agent orchestration", breadth=1, depth=1))
@@ -202,6 +193,44 @@ def test_manager_retries_transient_search_failures(tmp_path, monkeypatch):
     assert result.visited_urls == ["https://example.com/retry"]
     assert manager.last_state is not None
     assert manager.last_state.failed_queries == []
+
+
+def test_manager_marks_empty_search_as_failed_query(tmp_path, monkeypatch):
+    monkeypatch.setenv("FIRECRAWL_CONCURRENCY", "1")
+    store = MemoryStore(tmp_path / ".memory")
+    manager = ResearchManager(
+        llm=fake_manager_llm(),
+        search=EmptySearch(),
+        memory_writer=MemoryWriter(store),
+        red_blue_reviewer=PassingRedBlueReviewer(),
+    )
+
+    result = asyncio.run(manager.research("Research agent orchestration", breadth=1, depth=1))
+
+    assert result.learnings == []
+    assert result.visited_urls == []
+    assert manager.last_state is not None
+    assert manager.last_state.evidence == []
+    assert manager.last_state.failed_queries[0].error == "No searchable sources returned."
+
+
+def test_manager_does_not_keep_empty_document_evidence(tmp_path, monkeypatch):
+    monkeypatch.setenv("FIRECRAWL_CONCURRENCY", "1")
+    store = MemoryStore(tmp_path / ".memory")
+    manager = ResearchManager(
+        llm=fake_manager_llm(),
+        search=EmptyDocumentSearch(),
+        memory_writer=MemoryWriter(store),
+        red_blue_reviewer=PassingRedBlueReviewer(),
+    )
+
+    result = asyncio.run(manager.research("Research agent orchestration", breadth=1, depth=1))
+
+    assert result.learnings == []
+    assert result.visited_urls == []
+    assert manager.last_state is not None
+    assert manager.last_state.evidence == []
+    assert manager.last_state.failed_queries[0].error == "No searchable sources returned."
 
 
 def test_manager_quality_recovery_runs_targeted_followup(tmp_path, monkeypatch):
@@ -225,3 +254,20 @@ def test_manager_quality_recovery_runs_targeted_followup(tmp_path, monkeypatch):
     assert "Missing framework is now covered." in manager.last_state.learnings
     assert output.endswith("recovered")
     assert reviewer.calls == 2
+
+
+def fake_manager_llm() -> BasicResearchLLM:
+    return BasicResearchLLM(
+        query="agent orchestration",
+        goal="Find patterns",
+        claim="Manager agents coordinate specialist agents.",
+        followups=["How should specialists share state?"],
+        final_report="Initial evidence [S1]. Missing framework is now covered [S2].",
+    )
+
+
+def fake_manager_search() -> StaticSearch:
+    return StaticSearch(
+        url="https://example.com/agents",
+        markdown="Manager agents coordinate specialist agents.",
+    )

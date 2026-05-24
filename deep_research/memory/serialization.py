@@ -9,8 +9,8 @@ def now_utc() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def stable_id(*parts: str) -> str:
-    payload = "\n".join(parts).encode("utf-8")
+def stable_id(*parts: object) -> str:
+    payload = "\n".join(str(part) for part in parts).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()[:24]
 
 

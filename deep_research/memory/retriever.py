@@ -26,7 +26,8 @@ class MemoryRetriever:
         if core:
             context.append("[core]\n" + self.compressor.compress(query, core, max_chars=max_item_chars))
 
-        for hit in self.store.vector_search(query, limit=limit):
+        vector_limit = limit * 4 if self.store.user_id is not None else limit
+        for hit in self.store.vector_search(query, limit=vector_limit):
             key = f"{hit.target_type}:{hit.target_id}"
             if key in seen:
                 continue

@@ -1,5 +1,4 @@
-from deep_research.search import FirecrawlSearch
-from deep_research.search import SearchResult
+from deep_research.search import DuckDuckGoSearch, FirecrawlSearch, SearchResult, create_search_client
 
 
 def test_parse_firecrawl_item_prefers_metadata_source_url():
@@ -44,3 +43,28 @@ def test_v2_web_rows_are_parseable():
 
     assert len(result.data) == 1
     assert result.data[0].url == "https://example.com"
+
+
+def test_parse_duckduckgo_html_results():
+    html = """
+    <div class="result">
+      <a class="result__a" href="/l/?uddg=https%3A%2F%2Fexample.com%2Fitem">Example Title</a>
+      <a class="result__snippet">Useful search snippet.</a>
+    </div>
+    """
+
+    result = SearchResult(data=DuckDuckGoSearch._parse_html(html, limit=5))
+
+    assert len(result.data) == 1
+    assert result.data[0].url == "https://example.com/item"
+    assert result.data[0].title == "Example Title"
+    assert result.data[0].description == "Useful search snippet."
+    assert result.data[0].markdown == "Example Title\n\nUseful search snippet."
+
+
+def test_search_client_factory_uses_configured_provider(monkeypatch):
+    monkeypatch.setenv("SEARCH_PROVIDER", "firecrawl")
+    assert isinstance(create_search_client(), FirecrawlSearch)
+
+    monkeypatch.setenv("SEARCH_PROVIDER", "duckduckgo")
+    assert isinstance(create_search_client(), DuckDuckGoSearch)

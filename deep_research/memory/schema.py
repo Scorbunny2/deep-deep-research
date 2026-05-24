@@ -7,6 +7,7 @@ from pathlib import Path
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS research_runs (
     id TEXT PRIMARY KEY,
+    user_id INTEGER,
     user_query TEXT NOT NULL,
     status TEXT NOT NULL,
     state_json TEXT NOT NULL,
@@ -17,6 +18,7 @@ CREATE TABLE IF NOT EXISTS research_runs (
 
 CREATE TABLE IF NOT EXISTS evidence (
     id TEXT PRIMARY KEY,
+    user_id INTEGER,
     run_id TEXT NOT NULL,
     url TEXT,
     title TEXT,
@@ -31,6 +33,7 @@ CREATE TABLE IF NOT EXISTS evidence (
 
 CREATE TABLE IF NOT EXISTS memories (
     id TEXT PRIMARY KEY,
+    user_id INTEGER,
     type TEXT NOT NULL,
     content TEXT NOT NULL,
     source TEXT,
@@ -40,6 +43,7 @@ CREATE TABLE IF NOT EXISTS memories (
 
 CREATE TABLE IF NOT EXISTS failed_queries (
     id TEXT PRIMARY KEY,
+    user_id INTEGER,
     run_id TEXT NOT NULL,
     query TEXT NOT NULL,
     error TEXT NOT NULL,
@@ -79,10 +83,14 @@ DEFAULT_INDEX = (
 
 def initialize_database(connection: sqlite3.Connection) -> None:
     connection.executescript(SCHEMA_SQL)
+    _ensure_column(connection, "research_runs", "user_id", "INTEGER")
+    _ensure_column(connection, "evidence", "user_id", "INTEGER")
     _ensure_column(connection, "evidence", "source_type", "TEXT")
     _ensure_column(connection, "evidence", "source_quality", "REAL DEFAULT 0.5")
     _ensure_column(connection, "evidence", "content_hash", "TEXT")
+    _ensure_column(connection, "memories", "user_id", "INTEGER")
     _ensure_column(connection, "memories", "content_hash", "TEXT")
+    _ensure_column(connection, "failed_queries", "user_id", "INTEGER")
 
 
 def initialize_index(index_path: Path) -> None:

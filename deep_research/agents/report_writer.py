@@ -19,5 +19,6 @@ class ReportWriter:
             state.learnings,
             state.visited_urls,
             evidence=state.evidence,
+            errors=state.errors,
             llm=self.llm,
         )

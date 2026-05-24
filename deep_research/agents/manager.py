@@ -4,6 +4,8 @@ import asyncio
 import logging
 from dataclasses import dataclass
 
+import httpx
+
 from ..config import get_settings
 from ..llm import LLM
 from ..memory import MemoryRetriever, MemoryWriter
@@ -18,7 +20,7 @@ from ..models import (
 )
 from ..review import RedBlueReviewer
 from ..review.models import RedReview
-from ..search import FirecrawlSearch
+from ..search import NoSearchResultsError
 from ..text import unique
 from .critic_reviewer import CriticReviewer
 from .evidence_extractor import EvidenceExtractor
@@ -51,7 +53,7 @@ class ResearchManager:
         self,
         *,
         llm: LLM | None = None,
-        search: FirecrawlSearch | None = None,
+        search=None,
         query_planner: QueryPlanner | None = None,
         web_searcher: WebSearcher | None = None,
         evidence_extractor: EvidenceExtractor | None = None,
@@ -61,6 +63,7 @@ class ResearchManager:
         memory_writer: MemoryWriter | None = None,
         memory_retriever: MemoryRetriever | None = None,
         red_blue_reviewer: RedBlueReviewer | None = None,
+        user_id: int | None = None,
     ) -> None:
         shared_llm = llm or LLM()
         self.query_planner = query_planner or QueryPlanner(shared_llm)
@@ -69,7 +72,7 @@ class ResearchManager:
         self.gap_analyzer = gap_analyzer or GapAnalyzer()
         self.report_writer = report_writer or ReportWriter(shared_llm)
         self.critic_reviewer = critic_reviewer or CriticReviewer()
-        self.memory_writer = memory_writer or MemoryWriter()
+        self.memory_writer = memory_writer or MemoryWriter(user_id=user_id)
         self.memory_retriever = memory_retriever or MemoryRetriever(self.memory_writer.store)
         self.red_blue_reviewer = red_blue_reviewer or RedBlueReviewer(shared_llm)
         self.last_state: ResearchState | None = None
@@ -192,13 +195,18 @@ class ResearchManager:
             total_depth=state.depth,
             current_breadth=breadth,
             total_breadth=state.breadth,
+            is_root=depth == state.depth,
             total_queries=len(planned_queries),
             current_query=planned_queries[0].query if planned_queries else None,
+            plan_steps=[
+                _format_plan_step(planned_query, index=index)
+                for index, planned_query in enumerate(planned_queries)
+            ],
         )
         await self._maybe_report(on_progress, progress)
 
         settings = get_settings()
-        semaphore = asyncio.Semaphore(settings.firecrawl_concurrency)
+        semaphore = asyncio.Semaphore(settings.search_concurrency)
         query_results = await asyncio.gather(
             *(
                 self._run_planned_query(
@@ -262,16 +270,22 @@ class ResearchManager:
         async with semaphore:
             try:
                 search_result = await self._search_with_retries(planned_query)
+                visited_urls = [item.url for item in search_result.data if item.url]
+                if not visited_urls:
+                    raise NoSearchResultsError(planned_query.query)
                 new_breadth = max(1, (breadth + 1) // 2)
                 extraction = await self.evidence_extractor.extract(
                     planned_query.query,
                     search_result,
                     num_follow_up_questions=new_breadth,
                 )
+                evidence = [chunk for chunk in extraction.evidence if chunk.source_url]
+                if not evidence:
+                    raise NoSearchResultsError(planned_query.query)
                 return QueryRunResult(
                     planned_query=planned_query,
-                    evidence=extraction.evidence,
-                    visited_urls=[item.url for item in search_result.data if item.url],
+                    evidence=evidence,
+                    visited_urls=visited_urls,
                     follow_up_questions=extraction.follow_up_questions,
                     new_breadth=new_breadth,
                     new_depth=depth - 1,
@@ -280,7 +294,7 @@ class ResearchManager:
                 logger.exception("Error running query: %s", planned_query.query)
                 return FailedQuery(
                     query=planned_query.query,
-                    error=type(exc).__name__ or str(exc),
+                    error=_format_query_error(exc),
                     retry_count=SEARCH_RETRIES,
                 )
 
@@ -290,7 +304,7 @@ class ResearchManager:
             try:
                 return await self.web_searcher.search(
                     planned_query.query,
-                    limit=5,
+                    limit=get_settings().search_results_per_query,
                     timeout_ms=15_000,
                 )
             except Exception as exc:
@@ -347,3 +361,21 @@ class ResearchManager:
         result = callback(progress)
         if asyncio.iscoroutine(result):
             await result
+
+
+def _format_query_error(exc: Exception) -> str:
+    if isinstance(exc, NoSearchResultsError):
+        return "No searchable sources returned."
+    if isinstance(exc, httpx.HTTPStatusError):
+        response = exc.response
+        return f"HTTP {response.status_code} {response.reason_phrase}".strip()
+    message = str(exc).strip()
+    return f"{type(exc).__name__}: {message}" if message else type(exc).__name__
+
+
+def _format_plan_step(planned_query: PlannedQuery, *, index: int) -> str:
+    goal = " ".join(planned_query.research_goal.split())
+    query = " ".join(planned_query.query.split())
+    if goal:
+        return goal
+    return query or f"执行第 {index + 1} 个研究方向"

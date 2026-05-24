@@ -1,4 +1,5 @@
-from .core import ResearchProgress, ResearchResult, deep_research
+from .core import deep_research
+from .models import ResearchProgress, ResearchResult
 from .writer import write_final_answer, write_final_report
 
 __all__ = [

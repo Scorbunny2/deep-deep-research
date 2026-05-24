@@ -33,6 +33,10 @@ class EvidenceExtractor:
             for item in result.data
             if item.markdown and item.markdown.strip()
         ]
+        if not documents:
+            logger.warning("No extractable documents for query: %s", query)
+            return ExtractionResult(evidence=[], follow_up_questions=[])
+
         contents = [
             (
                 f"[D{index}] URL: {item.url or 'unknown'}\n"
