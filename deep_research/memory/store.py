@@ -1,18 +1,27 @@
 from __future__ import annotations
 
 import os
+import json
 import sqlite3
 from pathlib import Path
 
 from .embeddings import EmbeddingIndex, VectorHit
 from .fts import build_fts_query
 from .schema import initialize_database, initialize_index
+from .types import ChatEvent, EventType, Importance, Insight, Summary
 
 
 class MemoryStore:
-    def __init__(self, root: str | Path | None = None, *, user_id: int | None = None) -> None:
+    def __init__(
+        self,
+        root: str | Path | None = None,
+        *,
+        user_id: int | None = None,
+        session_id: str | None = None,
+    ) -> None:
         self.root = Path(root or os.getenv("MEMORY_ROOT", ".memory"))
         self.user_id = user_id
+        self.session_id = session_id
         self.db_path = self.root / "memory.db"
         self.runs_dir = self.root / "runs"
         self.raw_dir = self.root / "raw"
@@ -162,6 +171,259 @@ class MemoryStore:
             )
             self.embedding_index.upsert(target_type="memory", target_id=memory_id, text=content)
 
+    def insert_event(self, event: ChatEvent) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO memory_events (
+                    id, user_id, session_id, task_id, run_id, step_number,
+                    event_type, agent_name, data_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event.id,
+                    self.user_id,
+                    event.session_id or self.session_id,
+                    event.task_id,
+                    event.run_id,
+                    event.step_number,
+                    event.event_type.value,
+                    event.agent_name,
+                    json.dumps(event.data, ensure_ascii=False),
+                    event.timestamp,
+                ),
+            )
+
+    def insert_summary(
+        self,
+        summary: Summary,
+        *,
+        session_id: str | None,
+        task_id: str | None,
+        run_id: str | None,
+        created_at: str,
+    ) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO memory_summaries (
+                    id, user_id, session_id, task_id, run_id, importance,
+                    content, source_event_id, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    summary.id,
+                    self.user_id,
+                    session_id or self.session_id,
+                    task_id,
+                    run_id,
+                    summary.importance.value,
+                    summary.content,
+                    summary.source_event_id,
+                    created_at,
+                ),
+            )
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO memory_summary_fts (summary_id, content)
+                VALUES (?, ?)
+                """,
+                (summary.id, summary.content),
+            )
+            self.embedding_index.upsert(
+                target_type="summary",
+                target_id=summary.id,
+                text=summary.content,
+            )
+
+    def insert_insight(
+        self,
+        insight: Insight,
+        *,
+        session_id: str | None,
+        task_id: str | None,
+        run_id: str | None,
+        created_at: str,
+    ) -> None:
+        tags = json.dumps(insight.tags, ensure_ascii=False)
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO memory_insights (
+                    id, user_id, session_id, task_id, run_id, importance,
+                    content, source_event_id, tags_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    insight.id,
+                    self.user_id,
+                    session_id or self.session_id,
+                    task_id,
+                    run_id,
+                    insight.importance.value,
+                    insight.content,
+                    insight.source_event_id,
+                    tags,
+                    created_at,
+                ),
+            )
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO memory_insight_fts (insight_id, content, tags)
+                VALUES (?, ?, ?)
+                """,
+                (insight.id, insight.content, " ".join(insight.tags)),
+            )
+            self.embedding_index.upsert(
+                target_type="insight",
+                target_id=insight.id,
+                text=f"{insight.content}\n{' '.join(insight.tags)}",
+            )
+
+    def recent_events(
+        self,
+        *,
+        session_id: str | None = None,
+        run_id: str | None = None,
+        limit: int = 20,
+    ) -> list[ChatEvent]:
+        where_sql, params = self._memory_scope(session_id=session_id, run_id=run_id)
+        rows = self._fetch_all(
+            """
+            SELECT id, session_id, task_id, run_id, step_number, event_type,
+                   agent_name, data_json, created_at
+            FROM memory_events
+            {where_sql}
+            ORDER BY created_at DESC
+            LIMIT ?
+            """.format(where_sql=where_sql),
+            (*params, limit),
+        )
+        events: list[ChatEvent] = []
+        for row in reversed(rows):
+            events.append(
+                ChatEvent(
+                    id=row["id"],
+                    session_id=row["session_id"],
+                    task_id=row["task_id"],
+                    run_id=row["run_id"],
+                    step_number=row["step_number"],
+                    event_type=EventType(row["event_type"]),
+                    agent_name=row["agent_name"],
+                    data=json.loads(row["data_json"] or "{}"),
+                    timestamp=row["created_at"],
+                )
+            )
+        return events
+
+    def recent_summaries(
+        self,
+        *,
+        session_id: str | None = None,
+        run_id: str | None = None,
+        limit: int = 10,
+    ) -> list[Summary]:
+        where_sql, params = self._memory_scope(session_id=session_id, run_id=run_id)
+        rows = self._fetch_all(
+            """
+            SELECT id, importance, content, source_event_id
+            FROM memory_summaries
+            {where_sql}
+            ORDER BY created_at DESC
+            LIMIT ?
+            """.format(where_sql=where_sql),
+            (*params, limit),
+        )
+        return [
+            Summary(
+                id=row["id"],
+                importance=Importance(row["importance"]),
+                content=row["content"],
+                source_event_id=row["source_event_id"],
+            )
+            for row in rows
+        ]
+
+    def recent_insights(
+        self,
+        *,
+        session_id: str | None = None,
+        run_id: str | None = None,
+        limit: int = 10,
+    ) -> list[Insight]:
+        where_sql, params = self._memory_scope(session_id=session_id, run_id=run_id)
+        rows = self._fetch_all(
+            """
+            SELECT id, importance, content, source_event_id, tags_json
+            FROM memory_insights
+            {where_sql}
+            ORDER BY created_at DESC
+            LIMIT ?
+            """.format(where_sql=where_sql),
+            (*params, limit),
+        )
+        return [
+            Insight(
+                id=row["id"],
+                importance=Importance(row["importance"]),
+                content=row["content"],
+                source_event_id=row["source_event_id"],
+                tags=json.loads(row["tags_json"] or "[]"),
+            )
+            for row in rows
+        ]
+
+    def search_summaries(self, query: str, *, limit: int = 5) -> list[sqlite3.Row]:
+        cleaned = build_fts_query(query)
+        if not cleaned:
+            return []
+        scope_sql, scope_params = self._memory_scope_sql("s")
+        with self._connect() as connection:
+            try:
+                return list(
+                    connection.execute(
+                        """
+                        SELECT s.id, s.importance, s.content, s.source_event_id,
+                               s.session_id, s.task_id, s.run_id, s.created_at
+                        FROM memory_summary_fts f
+                        JOIN memory_summaries s ON s.id = f.summary_id
+                        WHERE memory_summary_fts MATCH ?{scope_sql}
+                        ORDER BY rank
+                        LIMIT ?
+                        """.format(scope_sql=scope_sql),
+                        (cleaned, *scope_params, limit),
+                    )
+                )
+            except sqlite3.OperationalError:
+                return []
+
+    def search_insights(self, query: str, *, limit: int = 5) -> list[sqlite3.Row]:
+        cleaned = build_fts_query(query)
+        if not cleaned:
+            return []
+        scope_sql, scope_params = self._memory_scope_sql("i")
+        with self._connect() as connection:
+            try:
+                return list(
+                    connection.execute(
+                        """
+                        SELECT i.id, i.importance, i.content, i.source_event_id,
+                               i.tags_json, i.session_id, i.task_id, i.run_id, i.created_at
+                        FROM memory_insight_fts f
+                        JOIN memory_insights i ON i.id = f.insight_id
+                        WHERE memory_insight_fts MATCH ?{scope_sql}
+                        ORDER BY rank
+                        LIMIT ?
+                        """.format(scope_sql=scope_sql),
+                        (cleaned, *scope_params, limit),
+                    )
+                )
+            except sqlite3.OperationalError:
+                return []
+
     def search_memories(self, query: str, *, limit: int = 5) -> list[sqlite3.Row]:
         cleaned = build_fts_query(query)
         if not cleaned:
@@ -278,6 +540,28 @@ class MemoryStore:
             (evidence_id, *scope_params),
         )
 
+    def get_summary(self, summary_id: str) -> sqlite3.Row | None:
+        scope_sql, scope_params = self._memory_scope_sql("memory_summaries")
+        return self._fetch_one(
+            """
+            SELECT id, importance, content, source_event_id, session_id, task_id, run_id, created_at
+            FROM memory_summaries
+            WHERE id = ?{scope_sql}
+            """.format(scope_sql=scope_sql),
+            (summary_id, *scope_params),
+        )
+
+    def get_insight(self, insight_id: str) -> sqlite3.Row | None:
+        scope_sql, scope_params = self._memory_scope_sql("memory_insights")
+        return self._fetch_one(
+            """
+            SELECT id, importance, content, source_event_id, tags_json, session_id, task_id, run_id, created_at
+            FROM memory_insights
+            WHERE id = ?{scope_sql}
+            """.format(scope_sql=scope_sql),
+            (insight_id, *scope_params),
+        )
+
     def load_core(self, *, max_lines: int = 120, max_chars: int = 12_000) -> str:
         if self.user_id is not None or not self.index_path.exists():
             return ""
@@ -339,6 +623,8 @@ class MemoryStore:
         with self._connect() as connection:
             connection.execute("DELETE FROM memory_fts")
             connection.execute("DELETE FROM evidence_fts")
+            connection.execute("DELETE FROM memory_summary_fts")
+            connection.execute("DELETE FROM memory_insight_fts")
             connection.execute(
                 """
                 INSERT INTO memory_fts (memory_id, content)
@@ -349,6 +635,18 @@ class MemoryStore:
                 """
                 INSERT INTO evidence_fts (evidence_id, claim, url)
                 SELECT id, claim, COALESCE(url, '') FROM evidence
+                """
+            )
+            connection.execute(
+                """
+                INSERT INTO memory_summary_fts (summary_id, content)
+                SELECT id, content FROM memory_summaries
+                """
+            )
+            connection.execute(
+                """
+                INSERT INTO memory_insight_fts (insight_id, content, tags)
+                SELECT id, content, tags_json FROM memory_insights
                 """
             )
 
@@ -365,6 +663,10 @@ class MemoryStore:
                         f"{row['claim']}\n{row['title'] or ''}\n{row['url'] or ''}",
                     )
                 )
+            for row in connection.execute("SELECT id, content FROM memory_summaries"):
+                records.append(("summary", row["id"], row["content"]))
+            for row in connection.execute("SELECT id, content, tags_json FROM memory_insights"):
+                records.append(("insight", row["id"], f"{row['content']}\n{row['tags_json']}"))
         self.embedding_index.rebuild(records)
 
     def insert_failed_query(
@@ -410,6 +712,43 @@ class MemoryStore:
             return "", ()
         prefix = f"{alias}." if alias else ""
         return f"WHERE {prefix}user_id = ?", (self.user_id,)
+
+    def _memory_scope(
+        self,
+        *,
+        session_id: str | None = None,
+        run_id: str | None = None,
+        alias: str | None = None,
+    ) -> tuple[str, tuple]:
+        clauses: list[str] = []
+        params: list[object] = []
+        prefix = f"{alias}." if alias else ""
+        if self.user_id is not None:
+            clauses.append(f"{prefix}user_id = ?")
+            params.append(self.user_id)
+        scoped_session_id = session_id if session_id is not None else self.session_id
+        if scoped_session_id:
+            clauses.append(f"{prefix}session_id = ?")
+            params.append(scoped_session_id)
+        if run_id:
+            clauses.append(f"{prefix}run_id = ?")
+            params.append(run_id)
+        if not clauses:
+            return "", ()
+        return "WHERE " + " AND ".join(clauses), tuple(params)
+
+    def _memory_scope_sql(self, alias: str) -> tuple[str, tuple]:
+        clauses: list[str] = []
+        params: list[object] = []
+        if self.user_id is not None:
+            clauses.append(f"{alias}.user_id = ?")
+            params.append(self.user_id)
+        if self.session_id:
+            clauses.append(f"{alias}.session_id = ?")
+            params.append(self.session_id)
+        if not clauses:
+            return "", ()
+        return " AND " + " AND ".join(clauses), tuple(params)
 
 
 def _like_pattern(query: str) -> str:

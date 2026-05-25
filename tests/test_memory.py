@@ -3,6 +3,7 @@ import sqlite3
 
 from deep_research.agents.manager import ResearchManager
 from deep_research.memory import MemoryRetriever, MemoryStore, MemoryWriter
+from deep_research.memory.types import EventType
 from deep_research.memory.compressor import MemoryCompressor
 from deep_research.memory.fts import build_fts_query
 from deep_research.memory.source_quality import classify_source
@@ -195,6 +196,82 @@ def test_memory_rebuild_embeddings_and_compression(tmp_path):
 def test_source_quality_classification():
     assert classify_source("https://github.com/langchain-ai/langgraph")[0] == "github"
     assert classify_source("https://www.youtube.com/watch?v=abc")[0] == "social"
+
+
+def test_general_memory_system_records_events_and_compressed_memory(tmp_path):
+    store = MemoryStore(tmp_path / ".memory", user_id=1, session_id="session-a")
+    writer = MemoryWriter(store)
+    state = manager_state_for_memory()
+
+    writer.save_state(state, status="running")
+    asyncio.run(writer.record_task_start(state))
+    state.pending_queries = []
+    asyncio.run(writer.record_research_step(
+        state,
+        completed_query="memory systems",
+        learnings=["SQLite can persist research state."],
+        visited_urls=["https://example.com/memory"],
+    ))
+    state.final_output = "SQLite memory report."
+    asyncio.run(writer.record_task_end(state))
+
+    events = store.recent_events(session_id="session-a", run_id=state.run_id, limit=10)
+    summaries = store.recent_summaries(session_id="session-a", run_id=state.run_id, limit=10)
+
+    assert [event.event_type for event in events] == [
+        EventType.TASK_START,
+        EventType.TOOL_STEP,
+        EventType.TASK_END,
+    ]
+    assert any("SQLite can persist research state" in summary.content for summary in summaries)
+
+
+def test_skywork_style_memory_keeps_sessions_isolated(tmp_path):
+    root = tmp_path / ".memory"
+    writer_a = MemoryWriter(MemoryStore(root, user_id=1, session_id="apple"))
+    writer_b = MemoryWriter(MemoryStore(root, user_id=1, session_id="lychee"))
+
+    state_a = manager_state_for_memory()
+    state_a.user_query = "Research second hand iPhone risks"
+    state_a.current_goal = "Research second hand iPhone risks"
+    writer_a.save_state(state_a, status="running")
+    asyncio.run(writer_a.record_task_start(state_a))
+    asyncio.run(writer_a.record_research_step(
+        state_a,
+        completed_query="iPhone activation lock",
+        learnings=["Activation lock is a key second hand iPhone risk."],
+    ))
+    asyncio.run(writer_a.record_task_end(state_a))
+
+    state_b = manager_state_for_memory()
+    state_b.user_query = "Research lychee storage"
+    state_b.current_goal = "Research lychee storage"
+    writer_b.save_state(state_b, status="running")
+    asyncio.run(writer_b.record_task_start(state_b))
+    asyncio.run(writer_b.record_research_step(
+        state_b,
+        completed_query="lychee cold chain",
+        learnings=["Lychee storage depends on cold chain freshness."],
+    ))
+    asyncio.run(writer_b.record_task_end(state_b))
+
+    apple_context = "\n".join(
+        MemoryRetriever(MemoryStore(root, user_id=1, session_id="apple")).retrieve_context(
+            "Research",
+            limit=8,
+        )
+    )
+    lychee_context = "\n".join(
+        MemoryRetriever(MemoryStore(root, user_id=1, session_id="lychee")).retrieve_context(
+            "Research",
+            limit=8,
+        )
+    )
+
+    assert "iPhone" in apple_context
+    assert "lychee" not in apple_context.lower()
+    assert "lychee" in lychee_context.lower()
+    assert "iPhone" not in lychee_context
 
 
 def manager_state_for_memory():

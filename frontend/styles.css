@@ -246,6 +246,11 @@ svg {
   background: #d2a036;
 }
 
+.status-dot.clarifying {
+  background: #d2a036;
+  box-shadow: 0 0 0 4px rgba(210, 160, 54, 0.14);
+}
+
 .empty-history {
   padding: 8px 10px;
   color: var(--muted);
@@ -253,6 +258,7 @@ svg {
 }
 
 .account {
+  position: relative;
   gap: 10px;
   flex: 0 0 auto;
   width: 100%;
@@ -264,6 +270,10 @@ svg {
   background: var(--sidebar);
   color: var(--ink);
   text-align: left;
+}
+
+.account:hover {
+  background: #f1f1f1;
 }
 
 .account > span {
@@ -304,6 +314,79 @@ svg {
   font-size: 12px;
 }
 
+.account-menu {
+  position: absolute;
+  right: 12px;
+  bottom: 76px;
+  z-index: 8;
+  width: 246px;
+  padding: 10px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.14);
+  backdrop-filter: blur(18px);
+  transform-origin: bottom right;
+  animation: menu-pop 140ms ease-out both;
+}
+
+.account-menu[hidden] {
+  display: none;
+}
+
+.account-menu-head {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  padding: 8px;
+  margin-bottom: 6px;
+}
+
+.account-menu-head > span {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 50%;
+  background: #ededed;
+  color: #555;
+}
+
+.account-menu-head strong,
+.account-menu-head small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-menu-head small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.account-menu button {
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: #202020;
+  text-align: left;
+  font-weight: 650;
+}
+
+.account-menu button:hover {
+  background: #f1f1f1;
+}
+
+#accountLogoutAction {
+  color: var(--danger);
+}
+
 .auth-modal {
   position: fixed;
   inset: 0;
@@ -311,8 +394,59 @@ svg {
   display: grid;
   place-items: center;
   padding: 20px;
-  background: rgba(255, 255, 255, 0.72);
-  backdrop-filter: blur(12px);
+  overflow: hidden;
+  background:
+    radial-gradient(circle at var(--auth-mouse-x, 50%) var(--auth-mouse-y, 50%), rgba(16, 163, 127, 0.18), transparent 28rem),
+    linear-gradient(135deg, rgba(248, 251, 250, 0.98), rgba(255, 255, 255, 0.92)),
+    #fff;
+  backdrop-filter: blur(16px);
+  --auth-mouse-x: 50%;
+  --auth-mouse-y: 50%;
+}
+
+.auth-modal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(20, 20, 20, 0.055) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(20, 20, 20, 0.055) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(circle at center, black 0, transparent 72%);
+  opacity: 0.58;
+  pointer-events: none;
+}
+
+.auth-motion {
+  position: absolute;
+  inset: -20%;
+  filter: blur(46px);
+  opacity: 0.78;
+  pointer-events: none;
+}
+
+.auth-motion::before,
+.auth-motion::after {
+  content: "";
+  position: absolute;
+  width: 38rem;
+  height: 38rem;
+  border-radius: 999px;
+  mix-blend-mode: multiply;
+}
+
+.auth-motion::before {
+  left: 8%;
+  top: 8%;
+  background: rgba(16, 163, 127, 0.16);
+  animation: auth-blob-a 18s ease-in-out infinite alternate;
+}
+
+.auth-motion::after {
+  right: 3%;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.08);
+  animation: auth-blob-b 22s ease-in-out infinite alternate;
 }
 
 .auth-modal[hidden] {
@@ -320,14 +454,19 @@ svg {
 }
 
 .auth-panel {
+  position: relative;
+  z-index: 1;
   display: grid;
   width: min(460px, 100%);
   gap: 14px;
-  padding: 26px;
-  border: 1px solid var(--line);
-  border-radius: 22px;
-  background: #fff;
-  box-shadow: var(--shadow);
+  padding: 28px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 26px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.88)),
+    #fff;
+  box-shadow: 0 28px 90px rgba(0, 0, 0, 0.15);
+  backdrop-filter: blur(20px);
 }
 
 .auth-brand {
@@ -342,11 +481,12 @@ svg {
   width: 42px;
   height: 42px;
   place-items: center;
-  border-radius: 12px;
+  border-radius: 14px;
   color: #fff;
-  background: var(--accent);
+  background: linear-gradient(145deg, #0f9f7d, #111);
   font-size: 13px;
   font-weight: 800;
+  box-shadow: 0 12px 30px rgba(16, 163, 127, 0.28);
 }
 
 .auth-panel h2 {
@@ -366,7 +506,7 @@ svg {
   gap: 4px;
   padding: 4px;
   border-radius: 999px;
-  background: #f2f2f2;
+  background: rgba(0, 0, 0, 0.055);
 }
 
 .auth-tabs button {
@@ -394,16 +534,18 @@ svg {
 
 .auth-panel input {
   height: 46px;
-  border: 1px solid var(--line);
+  border: 1px solid rgba(0, 0, 0, 0.12);
   border-radius: 12px;
+  background: rgba(255, 255, 255, 0.86);
   padding: 0 13px;
   outline: none;
-  transition: border-color 160ms ease, box-shadow 160ms ease;
+  transition: border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
 }
 
 .auth-panel input:focus {
-  border-color: #b8b8b8;
-  box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.045);
+  border-color: rgba(16, 163, 127, 0.45);
+  background: #fff;
+  box-shadow: 0 0 0 4px rgba(16, 163, 127, 0.09);
 }
 
 .captcha-row {
@@ -419,7 +561,7 @@ svg {
   height: 54px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: #f7f7f7;
+  background: rgba(255, 255, 255, 0.86);
   cursor: pointer;
   object-fit: contain;
 }
@@ -429,7 +571,7 @@ svg {
   padding: 0 12px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: #fff;
+  background: rgba(255, 255, 255, 0.86);
   color: #333;
   font-weight: 600;
 }
@@ -444,14 +586,14 @@ svg {
   min-height: 42px;
   border: 1px solid #111;
   border-radius: 999px;
-  background: #111;
+  background: linear-gradient(135deg, #111, #272727);
   color: #fff;
   font-weight: 700;
 }
 
 .auth-actions button + button {
   border-color: var(--line);
-  background: #fff;
+  background: rgba(255, 255, 255, 0.86);
   color: #111;
 }
 
@@ -687,31 +829,63 @@ h1 {
 }
 
 .activity-panel {
-  margin-top: 16px;
-  padding: 12px 14px;
-  border: 1px solid var(--line-soft);
-  border-radius: 14px;
-  background: #fafafa;
+  margin-top: 18px;
+  padding: 14px;
+  border: 1px solid rgba(16, 163, 127, 0.12);
+  border-radius: 18px;
+  background:
+    linear-gradient(180deg, rgba(16, 163, 127, 0.045), transparent 34%),
+    #fbfbfb;
 }
 
 .activity-panel h3 {
-  margin: 0 0 8px;
-  color: #303030;
-  font-size: 13px;
+  margin: 0 0 10px;
+  color: #202020;
+  font-size: 14px;
 }
 
 .activity-list {
-  max-height: 180px;
+  display: grid;
+  gap: 8px;
+  max-height: 220px;
   margin: 0;
   overflow: auto;
-  padding-left: 18px;
+  padding: 2px 2px 2px 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
+  list-style: none;
 }
 
 .activity-list li {
-  margin: 5px 0;
-  line-height: 1.5;
+  position: relative;
+  margin: 0;
+  padding: 9px 10px 9px 34px;
+  border: 1px solid rgba(0, 0, 0, 0.055);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.74);
+  line-height: 1.45;
+}
+
+.activity-list li::before {
+  content: "";
+  position: absolute;
+  left: 13px;
+  top: 14px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px rgba(16, 163, 127, 0.12);
+}
+
+.activity-list li + li::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  top: -10px;
+  width: 1px;
+  height: 12px;
+  background: rgba(16, 163, 127, 0.18);
 }
 
 .check-list {
@@ -1275,7 +1449,8 @@ h1 {
 .sidebar-collapsed .section-label,
 .sidebar-collapsed .history,
 .sidebar-collapsed .search-panel,
-.sidebar-collapsed .account {
+.sidebar-collapsed .account,
+.sidebar-collapsed .account-menu {
   display: none;
 }
 
@@ -1328,6 +1503,35 @@ h1 {
   }
 }
 
+@keyframes menu-pop {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes auth-blob-a {
+  from {
+    transform: translate3d(-4%, -2%, 0) scale(0.94);
+  }
+  to {
+    transform: translate3d(16%, 8%, 0) scale(1.08);
+  }
+}
+
+@keyframes auth-blob-b {
+  from {
+    transform: translate3d(8%, 4%, 0) scale(1);
+  }
+  to {
+    transform: translate3d(-14%, -10%, 0) scale(1.12);
+  }
+}
+
 @keyframes card-in {
   from {
     opacity: 0;
@@ -1374,6 +1578,7 @@ h1 {
 
 @media (prefers-reduced-motion: reduce) {
   *,
+  *::before,
   *::after {
     animation-duration: 1ms !important;
     animation-iteration-count: 1 !important;

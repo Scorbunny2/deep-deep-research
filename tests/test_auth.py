@@ -56,7 +56,8 @@ def test_captcha_store_is_one_time():
 
     assert "imageUrl" in challenge
     assert store.image_png(challenge["captchaId"]).startswith(b"\x89PNG")
-    assert store.verify(challenge["captchaId"], answer.lower()) is False
+    store._items[challenge["captchaId"]].created_at -= 2
+    assert store.verify(challenge["captchaId"], answer.lower()) is True
     assert store.verify(challenge["captchaId"], answer) is False
 
     challenge = store.create()

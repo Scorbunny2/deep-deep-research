@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Deep Research</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=20260524-image-captcha" />
+    <link rel="stylesheet" href="/assets/styles.css?v=20260525-clarify-resume" />
   </head>
   <body>
     <div class="layout">
@@ -51,6 +51,22 @@
             <small id="accountStatus">点击登录</small>
           </div>
         </button>
+        <div class="account-menu" id="accountMenu" hidden>
+          <div class="account-menu-head">
+            <span aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <circle cx="12" cy="8" r="4"></circle>
+                <path d="M4 21a8 8 0 0 1 16 0"></path>
+              </svg>
+            </span>
+            <div>
+              <strong id="accountMenuName">未登录</strong>
+              <small id="accountMenuStatus">账号未连接</small>
+            </div>
+          </div>
+          <button id="accountLoginAction" type="button">登录或注册</button>
+          <button id="accountLogoutAction" type="button">退出登录</button>
+        </div>
       </aside>
 
       <main class="chat">
@@ -99,6 +115,7 @@
     </div>
 
     <div class="auth-modal" id="authModal" hidden>
+      <div class="auth-motion" aria-hidden="true"></div>
       <form class="auth-panel" id="authForm">
         <div class="auth-brand">
           <span>DR</span>
@@ -125,17 +142,17 @@
             <img id="captchaImage" alt="验证码图片" />
             <button id="refreshCaptcha" type="button" aria-label="刷新验证码">刷新</button>
           </div>
-          <input id="captchaAnswer" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="区分大小写" />
+          <input id="captchaAnswer" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" placeholder="输入验证码" />
         </label>
         <div class="auth-actions">
           <button id="loginButton" type="submit">登录</button>
           <button id="registerButton" type="button">创建账号</button>
         </div>
-        <p class="auth-note">本地开发版账号存储在项目 SQLite 数据库中。验证码和限速用于防止脚本撞库，请勿复用重要密码。</p>
+        <p class="auth-note">账号数据按用户隔离保存。验证码和限速用于保护登录安全，请勿复用重要密码。</p>
         <small id="authMessage"></small>
       </form>
     </div>
 
-    <script src="/assets/app.js?v=20260524-image-captcha"></script>
+    <script src="/assets/app.js?v=20260525-clarify-resume"></script>
   </body>
 </html>

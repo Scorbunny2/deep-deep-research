@@ -9,6 +9,11 @@ const searchPanel = document.querySelector("#searchPanel");
 const searchChat = document.querySelector("#searchChat");
 const toggleSidebar = document.querySelector("#toggleSidebar");
 const accountButton = document.querySelector("#accountButton");
+const accountMenu = document.querySelector("#accountMenu");
+const accountMenuName = document.querySelector("#accountMenuName");
+const accountMenuStatus = document.querySelector("#accountMenuStatus");
+const accountLoginAction = document.querySelector("#accountLoginAction");
+const accountLogoutAction = document.querySelector("#accountLogoutAction");
 const accountName = document.querySelector("#accountName");
 const accountStatus = document.querySelector("#accountStatus");
 const authModal = document.querySelector("#authModal");
@@ -44,10 +49,13 @@ let activeRunSessionId = null;
 let activeJobId = null;
 let abortController = null;
 let pageUnloading = false;
+let explicitStopRequested = false;
 let currentUser = null;
 let replyMode = localStorage.getItem(REPLY_MODE_KEY) === "research" ? "research" : "chat";
 let authMode = "login";
 let captchaId = "";
+let authPointerFrame = 0;
+let authPointer = { x: 50, y: 50 };
 
 function isCurrentSessionRunning() {
   return running && currentSessionId === activeRunSessionId;
@@ -166,8 +174,35 @@ function hideAuthModal() {
 
 function setAccount(user) {
   currentUser = user;
-  accountName.textContent = user?.username || "未登录";
+  const username = user?.username || "未登录";
+  accountName.textContent = username;
   accountStatus.textContent = user ? "后台任务已启用" : "点击登录";
+  if (accountMenuName) accountMenuName.textContent = username;
+  if (accountMenuStatus) accountMenuStatus.textContent = user ? "历史和任务已按账号隔离" : "登录后同步本机历史";
+  if (accountLoginAction) accountLoginAction.hidden = Boolean(user);
+  if (accountLogoutAction) accountLogoutAction.hidden = !user;
+}
+
+function toggleAccountMenu(forceOpen = null) {
+  if (!accountMenu) return;
+  const open = forceOpen === null ? accountMenu.hidden : forceOpen;
+  accountMenu.hidden = !open;
+  accountButton.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+async function logoutCurrentUser() {
+  if (!currentUser) {
+    toggleAccountMenu(false);
+    showAuthModal();
+    return;
+  }
+  if (running) detachResearchStream("已断开当前页面连接，后台研究会继续运行。");
+  await authedFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+  localStorage.removeItem(AUTH_TOKEN_KEY);
+  setAccount(null);
+  resetWorkspaceForAccount();
+  toggleAccountMenu(false);
+  showAuthModal("已退出登录。");
 }
 
 function storageScope() {
@@ -479,9 +514,13 @@ function renderMarkdown(text) {
 }
 
 function researchCardHtml(run = {}) {
-  const steps = Array.isArray(run.planSteps) && run.planSteps.length
-    ? normalizePlanSteps(run.planSteps)
-    : ["正在生成研究计划..."];
+  const confirmedSteps = normalizePlanSteps(run.confirmedPlanSteps || []);
+  const plannedSteps = normalizePlanSteps(run.planSteps || []);
+  const steps = confirmedSteps.length
+    ? confirmedSteps
+    : plannedSteps.length
+      ? plannedSteps
+      : ["正在生成研究计划..."];
   const totalQueries = run.totalQueries || 0;
   const completedQueries = run.completedQueries || 0;
   const searchPercent = totalQueries ? Math.round((completedQueries / totalQueries) * 100) : 0;
@@ -528,7 +567,7 @@ function researchCardHtml(run = {}) {
         <h3>活动历史</h3>
         <ol class="activity-list">
           ${activities.length
-            ? activities.map((item) => `<li>${escapeHtml(item)}</li>`).join("")
+            ? activities.map((item) => `<li><span>${escapeHtml(item)}</span></li>`).join("")
             : "<li>暂无活动。</li>"}
         </ol>
       </div>
@@ -589,7 +628,7 @@ function sanitizeHistoryItem(item) {
     if (hadRefreshNetworkError && run.status === "error") {
       run.status = "detached";
       run.phase = "detached";
-      run.currentStep = "页面已刷新或连接已断开。点击更新可重新运行这次研究。";
+      run.currentStep = "页面已刷新或连接已断开。后台任务可能仍在运行，打开会话后会尝试恢复。";
     }
     if (hasPlainChatAnswer && run.status !== "running") {
       run = null;
@@ -665,7 +704,9 @@ function currentRunForSession(sessionId) {
 function acceptedPlanSteps(data, sessionId) {
   const incoming = normalizePlanSteps(data.plan_steps || data.planSteps || []);
   if (!incoming.length) return null;
-  const existing = currentRunForSession(sessionId)?.planSteps || [];
+  const run = currentRunForSession(sessionId) || {};
+  if (normalizePlanSteps(run.confirmedPlanSteps || []).length) return null;
+  const existing = run.planSteps || [];
   if (isRootProgress(data) || isPlaceholderPlan(existing)) return incoming;
   return null;
 }
@@ -713,7 +754,7 @@ function renderActivityList() {
   const list = currentResearchCard()?.querySelector(".activity-list");
   if (!list) return;
   list.innerHTML = activities.length
-    ? activities.map((item) => `<li>${escapeHtml(item)}</li>`).join("")
+    ? activities.map((item) => `<li><span>${escapeHtml(item)}</span></li>`).join("")
     : "<li>暂无活动。</li>";
 }
 
@@ -852,7 +893,10 @@ function openSession(id) {
     addMessage(message.role, message.html, { persist: false });
   }
   progressBubble = null;
-  if (session.run && session.run.status !== "done") {
+  if (session.run?.status === "clarifying") {
+    setReplyMode("research");
+    queryInput.placeholder = "补充这些细节后，我会重新规划研究";
+  } else if (session.run && session.run.status !== "done") {
     progressBubble = addMessage("assistant", researchCardHtml(session.run), { persist: false });
     if (session.run.jobId && ["running", "detached"].includes(session.run.status) && !running) {
       resumeJob(session.run.jobId, id);
@@ -950,17 +994,21 @@ function handleEvent(payload) {
   const activity = activityText(event, data);
   if (activity) addRunActivity(sessionId, activity);
   if (event === "started") {
+    const run = currentRunForSession(sessionId) || {};
+    const totalQueries = data.breadth || run.totalQueries || 0;
     setSessionRun(sessionId, {
       status: "running",
-      phase: "planning",
-      currentStep: "正在规划研究路线...",
-      totalQueries: 0,
+      phase: "searching",
+      currentStep: "已确认计划，正在启动搜索...",
+      totalQueries,
       completedQueries: 0,
     });
     if (isVisibleRun) {
-      setBar(".plan-bar", 30);
+      setBar(".plan-bar", 100);
       activateStep(0);
-      setCurrentStep("正在规划研究路线...");
+      const count = currentResearchCard()?.querySelector(".search-count");
+      if (count) count.textContent = `${totalQueries} 个搜索`;
+      setCurrentStep("已确认计划，正在启动搜索...");
     }
   }
   if (event === "progress") {
@@ -1160,6 +1208,18 @@ async function startChat(query, { appendUser }) {
 
 async function startResearch(query, { appendUser }) {
   if (running) return;
+  const clarificationRun = currentSessionId ? currentRunForSession(currentSessionId) : null;
+  const continuingClarification = clarificationRun?.status === "clarifying";
+  const originalQuery = continuingClarification
+    ? (clarificationRun.query || findSession(currentSessionId)?.query || query)
+    : query;
+  const planningQuery = continuingClarification
+    ? [
+        originalQuery,
+        "用户已补充澄清信息，请基于原始问题和补充信息重新判断是否还需要澄清；若信息足够，生成研究计划。",
+        `补充信息：${query}`,
+      ].join("\n\n")
+    : query;
   if (!query) {
     const plannedRun = currentSessionId ? currentRunForSession(currentSessionId) : null;
     if (plannedRun?.status === "planned") {
@@ -1176,15 +1236,15 @@ async function startResearch(query, { appendUser }) {
   running = true;
   updateSubmitState();
   abortController = new AbortController();
-  ensureSession(query);
-  updateSessionQuery(query);
+  ensureSession(originalQuery);
+  updateSessionQuery(originalQuery);
   if (appendUser) {
     addMessage("user", `<p>${escapeHtml(query)}</p>`);
   }
   const runSessionId = currentSessionId;
   const initialRun = {
     sessionId: runSessionId,
-    query,
+    query: originalQuery,
     status: "planning",
     phase: "planning",
     jobId: "",
@@ -1204,7 +1264,7 @@ async function startResearch(query, { appendUser }) {
     const planResponse = await authedFetch("/api/research/plan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query, sessionId: runSessionId }),
+      body: JSON.stringify({ query: planningQuery, sessionId: runSessionId }),
       signal: abortController.signal,
     });
     if (!planResponse.ok) {
@@ -1213,7 +1273,14 @@ async function startResearch(query, { appendUser }) {
     }
     const preview = await planResponse.json();
     if (preview.needsClarification || preview.type === "clarification") {
-      clearSessionRun(runSessionId);
+      setSessionRun(runSessionId, {
+        status: "clarifying",
+        phase: "clarifying",
+        query: originalQuery,
+        clarificationQuestions: Array.isArray(preview.questions) ? preview.questions : [],
+        currentStep: "等待补充研究细节。",
+      });
+      updateSessionStatus("clarifying", runSessionId);
       removeProgressCardUi();
       const questions = Array.isArray(preview.questions) ? preview.questions : [];
       const questionHtml = `
@@ -1238,20 +1305,22 @@ async function startResearch(query, { appendUser }) {
     const plannedRun = {
       status: "planned",
       phase: "planned",
-      planTitle: plan.title || `${titleFromQuery(query)}研究计划`,
+      planTitle: plan.title || `${titleFromQuery(originalQuery)}研究计划`,
       planSummary: plan.summary || "",
       planSteps: plan.steps || ["确认研究计划。"],
+      confirmedPlanSteps: plan.steps || ["确认研究计划。"],
       planBreadth: plan.breadth || 0,
       planDepth: plan.depth || 0,
       planMode: plan.mode || "report",
       planRationale: plan.rationale || "",
-      rewrittenQuery: plan.rewrittenQuery || "",
+      rewrittenQuery: plan.rewrittenQuery || planningQuery,
       assumptions: plan.assumptions || [],
       totalQueries: plan.breadth || 0,
       completedQueries: 0,
       currentStep: "确认后开始研究。",
       activities: [
         "提交研究问题，等待系统规划。",
+        ...(continuingClarification ? ["已接收补充信息，重新规划研究。"] : []),
         "生成可审阅的研究计划。",
       ],
     };
@@ -1285,7 +1354,7 @@ async function startApprovedResearch(sessionId) {
   document.body.classList.add("is-running");
   setSessionRun(sessionId, {
     status: "running",
-    phase: "planning",
+    phase: "starting",
     currentStep: "正在启动后台研究...",
   });
   addRunActivity(sessionId, "确认计划，启动后台研究。");
@@ -1323,6 +1392,7 @@ async function startApprovedResearch(sessionId) {
     activeRunSessionId = null;
     activeJobId = null;
     abortController = null;
+    explicitStopRequested = false;
     document.body.classList.remove("is-running");
     updateSubmitState();
     if (currentSessionId === sessionId) saveCurrentSession();
@@ -1443,8 +1513,14 @@ async function connectJobStream(jobId, runSessionId, cursor = 0) {
 function handleRunError(error, runSessionId) {
   const message = userFacingErrorMessage(error);
   if (error.name === "AbortError") {
-    setSessionRun(runSessionId, { status: "detached", phase: "detached", currentStep: "连接已暂停，后台任务可能仍在运行。" });
-    if (currentSessionId === runSessionId) setProgressStopped("连接已暂停，后台任务可能仍在运行。");
+    if (explicitStopRequested) {
+      setSessionRun(runSessionId, { status: "stopped", phase: "stopped", currentStep: "已停止" });
+      updateSessionStatus("stopped", runSessionId);
+      if (currentSessionId === runSessionId) setProgressStopped("已停止");
+    } else {
+      setSessionRun(runSessionId, { status: "detached", phase: "detached", currentStep: "连接已暂停，后台任务可能仍在运行。" });
+      if (currentSessionId === runSessionId) setProgressStopped("连接已暂停，后台任务可能仍在运行。");
+    }
   } else if (pageUnloading || isNetworkDisconnect(error)) {
     setSessionRun(runSessionId, {
       status: "detached",
@@ -1487,11 +1563,24 @@ function isNetworkDisconnect(error) {
 
 function stopResearch() {
   if (!running || !abortController) return;
+  explicitStopRequested = true;
   if (activeJobId) {
     authedFetch(`/api/research/jobs/${activeJobId}/stop`, { method: "POST" }).catch(() => {});
   }
   abortController.abort();
   setProgressStopped("正在停止...");
+}
+
+function detachResearchStream(message = "连接已暂停，后台任务可能仍在运行。") {
+  const sessionId = activeRunSessionId;
+  if (!running || !abortController || !sessionId) return;
+  setSessionRun(sessionId, {
+    status: "detached",
+    phase: "detached",
+    currentStep: message,
+  });
+  if (currentSessionId === sessionId) setProgressStopped(message);
+  abortController.abort();
 }
 
 function editPlannedResearch(card) {
@@ -1651,17 +1740,25 @@ messages.addEventListener("click", (event) => {
 
 historySearch.addEventListener("input", () => renderHistory(historySearch.value));
 
-accountButton.addEventListener("click", async () => {
+accountButton.addEventListener("click", (event) => {
+  event.stopPropagation();
   if (currentUser) {
-    if (running) stopResearch();
-    await authedFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
-    localStorage.removeItem(AUTH_TOKEN_KEY);
-    setAccount(null);
-    resetWorkspaceForAccount();
-    showAuthModal("已退出登录。");
-  } else {
-    showAuthModal();
+    toggleAccountMenu();
+    return;
   }
+  toggleAccountMenu(false);
+  showAuthModal();
+});
+
+accountMenu?.addEventListener("click", (event) => event.stopPropagation());
+
+accountLoginAction?.addEventListener("click", () => {
+  toggleAccountMenu(false);
+  showAuthModal();
+});
+
+accountLogoutAction?.addEventListener("click", () => {
+  logoutCurrentUser();
 });
 
 authForm.addEventListener("submit", (event) => {
@@ -1686,13 +1783,34 @@ authModal.addEventListener("click", (event) => {
   if (event.target === authModal && currentUser) hideAuthModal();
 });
 
+authModal.addEventListener("pointermove", (event) => {
+  const rect = authModal.getBoundingClientRect();
+  authPointer = {
+    x: Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100)),
+    y: Math.max(0, Math.min(100, ((event.clientY - rect.top) / rect.height) * 100)),
+  };
+  if (authPointerFrame) return;
+  authPointerFrame = requestAnimationFrame(() => {
+    authModal.style.setProperty("--auth-mouse-x", `${authPointer.x.toFixed(1)}%`);
+    authModal.style.setProperty("--auth-mouse-y", `${authPointer.y.toFixed(1)}%`);
+    authPointerFrame = 0;
+  });
+});
+
+authModal.addEventListener("pointerleave", () => {
+  authModal.style.setProperty("--auth-mouse-x", "50%");
+  authModal.style.setProperty("--auth-mouse-y", "50%");
+});
+
+document.addEventListener("click", () => toggleAccountMenu(false));
+
 window.addEventListener("beforeunload", () => {
   pageUnloading = true;
   if (running && activeRunSessionId) {
     setSessionRun(activeRunSessionId, {
       status: "detached",
       phase: "detached",
-      currentStep: "页面已刷新或连接已断开。点击更新可重新运行这次研究。",
+      currentStep: "页面已关闭，后台研究会继续运行；重新打开后会尝试恢复。",
     });
   }
 });

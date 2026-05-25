@@ -1,7 +1,12 @@
 import asyncio
 
 from deep_research.models import ResearchState
-from deep_research.review import RedBlueReviewer, parse_json_object
+from deep_research.review import (
+    RedBlueReviewer,
+    parse_blue_revision_payload,
+    parse_json_object,
+    parse_red_review_payload,
+)
 from deep_research.review.models import RedReview
 
 
@@ -10,6 +15,29 @@ def test_parse_json_object_fallbacks():
     assert parse_json_object('```json\n{"score": 0.8}\n```')["score"] == 0.8
     assert parse_json_object('prefix {"score": 0.7} suffix')["score"] == 0.7
     assert parse_json_object("not json")["issues"][0]["type"] == "parse_error"
+
+
+def test_red_review_three_layer_fallback_normalizes_schema():
+    payload = parse_red_review_payload(
+        'prefix {"score": "0.7", "passed": false, "issues": '
+        '[{"severity": "bad", "problem": "Missing source", "suggested_fix": "Add one"}]} suffix'
+    )
+
+    assert payload["score"] == 0.7
+    assert payload["issues"][0]["severity"] == "medium"
+    assert payload["issues"][0]["suggestedFix"] == "Add one"
+
+
+def test_blue_revision_three_layer_fallback_uses_report_aliases_and_default():
+    payload = parse_blue_revision_payload(
+        '```json\n{"actions":[{"op":"edit","reason":"x"}],"revised_report":"fixed"}\n```',
+        fallback_report="draft",
+    )
+    broken = parse_blue_revision_payload("not json", fallback_report="draft")
+
+    assert payload["actions"][0]["op"] == "VERIFY"
+    assert payload["revisedReport"] == "fixed"
+    assert broken["revisedReport"] == "draft"
 
 
 class FakeReviewer(RedBlueReviewer):

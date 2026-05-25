@@ -118,7 +118,7 @@ class JobManager:
             async def on_progress(progress: ResearchProgress) -> None:
                 await self._emit(job, "progress", asdict(progress))
 
-            manager = ResearchManager(user_id=job.user_id)
+            manager = ResearchManager(user_id=job.user_id, session_id=job.session_id)
             result = await manager.research(
                 job.research_query,
                 breadth=job.plan.breadth,

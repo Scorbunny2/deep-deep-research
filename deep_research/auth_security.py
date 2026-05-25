@@ -69,8 +69,9 @@ class CaptchaStore:
             return False
         if time.time() - challenge.created_at < self.min_solve_seconds:
             return False
-        normalized = "".join(answer.split())
-        return secrets.compare_digest(challenge.answer, normalized)
+        normalized = "".join(answer.split()).casefold()
+        expected = challenge.answer.casefold()
+        return secrets.compare_digest(expected, normalized)
 
     def _cleanup(self) -> None:
         now = time.time()
@@ -95,7 +96,7 @@ class CaptchaStore:
 
 
 def _random_captcha_text(length: int = 5) -> str:
-    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     return "".join(secrets.choice(alphabet) for _ in range(length))
 
 

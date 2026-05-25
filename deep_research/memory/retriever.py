@@ -26,6 +26,22 @@ class MemoryRetriever:
         if core:
             context.append("[core]\n" + self.compressor.compress(query, core, max_chars=max_item_chars))
 
+        for row in self.store.search_summaries(query, limit=limit):
+            key = f"summary:{row['id']}"
+            if key in seen:
+                continue
+            seen.add(key)
+            text = self.compressor.compress(query, row["content"], max_chars=max_item_chars)
+            context.append(f"[summary:{row['importance']}:fts] {text}")
+
+        for row in self.store.search_insights(query, limit=limit):
+            key = f"insight:{row['id']}"
+            if key in seen:
+                continue
+            seen.add(key)
+            text = self.compressor.compress(query, row["content"], max_chars=max_item_chars)
+            context.append(f"[insight:{row['importance']}:fts] {text}")
+
         vector_limit = limit * 4 if self.store.user_id is not None else limit
         for hit in self.store.vector_search(query, limit=vector_limit):
             key = f"{hit.target_type}:{hit.target_id}"
@@ -47,6 +63,16 @@ class MemoryRetriever:
                         f"{text} Title: {row['title'] or 'unknown'} "
                         f"Source: {row['url'] or 'unknown'}"
                     )
+            elif hit.target_type == "summary":
+                row = self.store.get_summary(hit.target_id)
+                if row is not None:
+                    text = self.compressor.compress(query, row["content"], max_chars=max_item_chars)
+                    context.append(f"[summary:{row['importance']}:vector:{hit.score:.2f}] {text}")
+            elif hit.target_type == "insight":
+                row = self.store.get_insight(hit.target_id)
+                if row is not None:
+                    text = self.compressor.compress(query, row["content"], max_chars=max_item_chars)
+                    context.append(f"[insight:{row['importance']}:vector:{hit.score:.2f}] {text}")
 
         for row in self.store.search_memories(query, limit=limit):
             key = f"memory:{row['id']}"

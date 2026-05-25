@@ -7,13 +7,25 @@ from uuid import uuid4
 from ..models import EvidenceChunk, ResearchState
 from .serialization import now_utc, stable_id, to_jsonable
 from .store import MemoryStore
+from .system import GeneralMemorySystem
+from .types import EventType
 
 
 class MemoryWriter:
     factual_memory_threshold = 0.85
 
-    def __init__(self, store: MemoryStore | None = None, *, user_id: int | None = None) -> None:
-        self.store = store or MemoryStore(user_id=user_id)
+    def __init__(
+        self,
+        store: MemoryStore | None = None,
+        *,
+        user_id: int | None = None,
+        session_id: str | None = None,
+        llm=None,
+    ) -> None:
+        self.store = store or MemoryStore(user_id=user_id, session_id=session_id)
+        if session_id and self.store.session_id is None:
+            self.store.session_id = session_id
+        self.memory_system = GeneralMemorySystem(store=self.store, llm=llm)
 
     def save_state(
         self,
@@ -83,6 +95,94 @@ class MemoryWriter:
         self.save_failures(state)
         self._update_index(state, run_id, summary)
         return run_id
+
+    async def record_task_start(self, state: ResearchState) -> None:
+        run_id = state.run_id or self.save_state(state, status="running")
+        await self.memory_system.start_session(session_id=self.store.session_id)
+        await self.memory_system.add_event(
+            step_number=0,
+            event_type=EventType.TASK_START,
+            data={
+                "query": state.user_query,
+                "current_goal": state.current_goal,
+                "breadth": state.breadth,
+                "depth": state.depth,
+            },
+            agent_name="research_manager",
+            task_id=run_id,
+            session_id=self.store.session_id,
+            run_id=run_id,
+        )
+
+    async def record_plan(self, state: ResearchState) -> None:
+        if not state.run_id:
+            return
+        await self.memory_system.add_event(
+            step_number=len(state.completed_queries) + len(state.failed_queries) + 1,
+            event_type=EventType.TOOL_STEP,
+            data={
+                "phase": "plan",
+                "current_goal": state.current_goal,
+                "pending_queries": [
+                    {"query": item.query, "research_goal": item.research_goal, "priority": item.priority}
+                    for item in state.pending_queries
+                ],
+            },
+            agent_name="query_planner",
+            task_id=state.run_id,
+            session_id=self.store.session_id,
+            run_id=state.run_id,
+        )
+
+    async def record_research_step(
+        self,
+        state: ResearchState,
+        *,
+        completed_query: str | None = None,
+        learnings: list[str] | None = None,
+        visited_urls: list[str] | None = None,
+        failed_queries: list[str] | None = None,
+    ) -> None:
+        if not state.run_id:
+            return
+        await self.memory_system.add_event(
+            step_number=len(state.completed_queries) + len(state.failed_queries) + 1,
+            event_type=EventType.TOOL_STEP,
+            data={
+                "phase": "research",
+                "completed_query": completed_query,
+                "learnings": learnings or [],
+                "visited_urls": visited_urls or [],
+                "failed_queries": failed_queries or [],
+            },
+            agent_name="research_manager",
+            task_id=state.run_id,
+            session_id=self.store.session_id,
+            run_id=state.run_id,
+            process_background=False,
+        )
+
+    async def record_task_end(self, state: ResearchState, *, status: str = "completed") -> None:
+        if not state.run_id:
+            return
+        await self.memory_system.add_event(
+            step_number=len(state.completed_queries) + len(state.failed_queries) + 2,
+            event_type=EventType.TASK_END,
+            data={
+                "status": status,
+                "result": (state.final_output or "")[:4_000],
+                "review_score": state.review_score,
+                "review_issues": state.review_issues,
+                "completed_queries": state.completed_queries,
+                "failed_queries": [failed.query for failed in state.failed_queries],
+                "errors": state.errors,
+            },
+            agent_name="research_manager",
+            task_id=state.run_id,
+            session_id=self.store.session_id,
+            run_id=state.run_id,
+        )
+        await self.memory_system.end_session(session_id=self.store.session_id, run_id=state.run_id)
 
     def _passes_factual_memory_gate(self, state: ResearchState) -> bool:
         if state.review_score is None:

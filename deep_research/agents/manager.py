@@ -64,6 +64,7 @@ class ResearchManager:
         memory_retriever: MemoryRetriever | None = None,
         red_blue_reviewer: RedBlueReviewer | None = None,
         user_id: int | None = None,
+        session_id: str | None = None,
     ) -> None:
         shared_llm = llm or LLM()
         self.query_planner = query_planner or QueryPlanner(shared_llm)
@@ -72,7 +73,11 @@ class ResearchManager:
         self.gap_analyzer = gap_analyzer or GapAnalyzer()
         self.report_writer = report_writer or ReportWriter(shared_llm)
         self.critic_reviewer = critic_reviewer or CriticReviewer()
-        self.memory_writer = memory_writer or MemoryWriter(user_id=user_id)
+        self.memory_writer = memory_writer or MemoryWriter(
+            user_id=user_id,
+            session_id=session_id,
+            llm=shared_llm,
+        )
         self.memory_retriever = memory_retriever or MemoryRetriever(self.memory_writer.store)
         self.red_blue_reviewer = red_blue_reviewer or RedBlueReviewer(shared_llm)
         self.last_state: ResearchState | None = None
@@ -96,6 +101,7 @@ class ResearchManager:
             visited_urls=visited_urls or [],
         )
         self.memory_writer.save_state(state, status="running")
+        await self.memory_writer.record_task_start(state)
         await self._research_state(state, breadth=breadth, depth=depth, on_progress=on_progress)
         state.learnings = unique(state.learnings)
         state.visited_urls = unique(state.visited_urls)
@@ -140,6 +146,7 @@ class ResearchManager:
             )
         state.final_output = output
         self.memory_writer.summarize_run(state, final_output_path=final_output_path)
+        await self.memory_writer.record_task_end(state)
         return output
 
     def _should_recover_quality(self, review: RedReview) -> bool:
@@ -189,6 +196,7 @@ class ResearchManager:
             gaps=[gap.gap for gap in state.gaps],
         )
         state.pending_queries = planned_queries
+        await self.memory_writer.record_plan(state)
 
         progress = ResearchProgress(
             current_depth=depth,
@@ -222,12 +230,22 @@ class ResearchManager:
             if isinstance(result, FailedQuery):
                 state.failed_queries.append(result)
                 state.errors.append(f"{result.query}: {result.error}")
+                await self.memory_writer.record_research_step(
+                    state,
+                    failed_queries=[f"{result.query}: {result.error}"],
+                )
                 continue
 
             state.evidence.extend(result.evidence)
             state.learnings.extend(chunk.claim for chunk in result.evidence)
             state.visited_urls.extend(result.visited_urls)
             state.completed_queries.append(result.planned_query.query)
+            await self.memory_writer.record_research_step(
+                state,
+                completed_query=result.planned_query.query,
+                learnings=[chunk.claim for chunk in result.evidence],
+                visited_urls=result.visited_urls,
+            )
             progress.completed_queries += 1
             progress.current_query = result.planned_query.query
 

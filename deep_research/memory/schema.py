@@ -52,6 +52,44 @@ CREATE TABLE IF NOT EXISTS failed_queries (
     FOREIGN KEY(run_id) REFERENCES research_runs(id)
 );
 
+CREATE TABLE IF NOT EXISTS memory_events (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER,
+    session_id TEXT,
+    task_id TEXT,
+    run_id TEXT,
+    step_number INTEGER NOT NULL,
+    event_type TEXT NOT NULL,
+    agent_name TEXT,
+    data_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memory_summaries (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER,
+    session_id TEXT,
+    task_id TEXT,
+    run_id TEXT,
+    importance TEXT NOT NULL,
+    content TEXT NOT NULL,
+    source_event_id TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memory_insights (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER,
+    session_id TEXT,
+    task_id TEXT,
+    run_id TEXT,
+    importance TEXT NOT NULL,
+    content TEXT NOT NULL,
+    source_event_id TEXT,
+    tags_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
     memory_id UNINDEXED,
     content,
@@ -62,6 +100,19 @@ CREATE VIRTUAL TABLE IF NOT EXISTS evidence_fts USING fts5(
     evidence_id UNINDEXED,
     claim,
     url,
+    tokenize = 'unicode61'
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_summary_fts USING fts5(
+    summary_id UNINDEXED,
+    content,
+    tokenize = 'unicode61'
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_insight_fts USING fts5(
+    insight_id UNINDEXED,
+    content,
+    tags,
     tokenize = 'unicode61'
 );
 """
@@ -91,6 +142,20 @@ def initialize_database(connection: sqlite3.Connection) -> None:
     _ensure_column(connection, "memories", "user_id", "INTEGER")
     _ensure_column(connection, "memories", "content_hash", "TEXT")
     _ensure_column(connection, "failed_queries", "user_id", "INTEGER")
+    _ensure_column(connection, "memory_events", "user_id", "INTEGER")
+    _ensure_column(connection, "memory_events", "session_id", "TEXT")
+    _ensure_column(connection, "memory_events", "task_id", "TEXT")
+    _ensure_column(connection, "memory_events", "run_id", "TEXT")
+    _ensure_column(connection, "memory_summaries", "user_id", "INTEGER")
+    _ensure_column(connection, "memory_summaries", "session_id", "TEXT")
+    _ensure_column(connection, "memory_summaries", "task_id", "TEXT")
+    _ensure_column(connection, "memory_summaries", "run_id", "TEXT")
+    _ensure_column(connection, "memory_summaries", "source_event_id", "TEXT")
+    _ensure_column(connection, "memory_insights", "user_id", "INTEGER")
+    _ensure_column(connection, "memory_insights", "session_id", "TEXT")
+    _ensure_column(connection, "memory_insights", "task_id", "TEXT")
+    _ensure_column(connection, "memory_insights", "run_id", "TEXT")
+    _ensure_column(connection, "memory_insights", "source_event_id", "TEXT")
 
 
 def initialize_index(index_path: Path) -> None:

@@ -4,12 +4,10 @@ import hashlib
 import logging
 
 from openai import AsyncOpenAI
-from pydantic import ValidationError
-
 from ..llm import LLM
 from ..models import ResearchState
 from ..prompts import system_prompt
-from .json_parser import parse_json_object
+from .json_parser import parse_blue_revision_payload, parse_json_object, parse_red_review_payload
 from .models import BlueRevision, RedReview
 
 logger = logging.getLogger(__name__)
@@ -78,10 +76,7 @@ class RedBlueReviewer:
             "\"claim\": string, \"problem\": string, \"suggestedFix\": string}]}"
         )
         data = await self._generate_json_dict(prompt)
-        try:
-            return RedReview.model_validate(data)
-        except ValidationError:
-            return RedReview.model_validate(parse_json_object(""))
+        return RedReview.model_validate(parse_red_review_payload(data.get("_raw", "")) if "_raw" in data else parse_red_review_payload_dict(data))
 
     async def _blue_revise(
         self,
@@ -110,12 +105,13 @@ class RedBlueReviewer:
             "\"revisedReport\": string}"
         )
         data = await self._generate_json_dict(prompt)
-        try:
-            revision = BlueRevision.model_validate(data)
-            return revision.revised_report
-        except ValidationError:
-            logger.warning("Blue Agent returned invalid revision JSON; keeping previous draft.")
-            return output
+        payload = (
+            parse_blue_revision_payload(data["_raw"], fallback_report=output)
+            if "_raw" in data
+            else parse_blue_revision_payload_dict(data, fallback_report=output)
+        )
+        revision = BlueRevision.model_validate(payload)
+        return revision.revised_report
 
     async def _generate_json_dict(self, prompt: str) -> dict:
         client: AsyncOpenAI = self.llm.client
@@ -128,8 +124,25 @@ class RedBlueReviewer:
             response_format={"type": "json_object"},
         )
         content = response.choices[0].message.content or "{}"
-        return parse_json_object(content)
+        data = parse_json_object(content)
+        data["_raw"] = content
+        return data
 
 
 def _hash_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def parse_red_review_payload_dict(data: dict) -> dict:
+    return parse_red_review_payload(_dump_payload(data))
+
+
+def parse_blue_revision_payload_dict(data: dict, *, fallback_report: str) -> dict:
+    return parse_blue_revision_payload(_dump_payload(data), fallback_report=fallback_report)
+
+
+def _dump_payload(data: dict) -> str:
+    clean = {key: value for key, value in data.items() if key != "_raw"}
+    import json
+
+    return json.dumps(clean, ensure_ascii=False)
